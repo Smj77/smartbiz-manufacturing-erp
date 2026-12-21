@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+
+# Environment and credentials
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Build output and caches
+dist/
+build/
+coverage/
+.vite/
+.cache/
+
+# Database files and backups
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.backup
+*.bak
+*.sql.gz
+*.sql.zip
+
+# Logs and operating system files
+*.log
+.DS_Store
+Thumbs.db

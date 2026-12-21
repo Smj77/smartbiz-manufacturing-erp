@@ -1,0 +1,54 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Company {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String   @db.VarChar(160)
+  gstin     String?  @db.VarChar(15)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  users     User[]
+  @@map("companies")
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  companyId    String   @map("company_id") @db.Uuid
+  fullName     String   @map("full_name") @db.VarChar(120)
+  email        String   @db.VarChar(160)
+  passwordHash String   @map("password_hash")
+  company      Company  @relation(fields: [companyId], references: [id])
+  @@unique([companyId, email])
+  @@map("users")
+}
+
+model Unit {
+  id            String @id @default(uuid()) @db.Uuid
+  companyId     String @map("company_id") @db.Uuid
+  code          String @db.VarChar(12)
+  name          String @db.VarChar(50)
+  decimalPlaces Int    @default(3) @map("decimal_places") @db.SmallInt
+  @@unique([companyId, code])
+  @@map("units")
+}
+
+model Item {
+  id            String   @id @default(uuid()) @db.Uuid
+  companyId     String   @map("company_id") @db.Uuid
+  itemCode      String   @map("item_code") @db.VarChar(50)
+  name          String   @db.VarChar(160)
+  itemType      String   @map("item_type") @db.VarChar(20)
+  minimumStock  Decimal  @default(0) @map("minimum_stock") @db.Decimal(18, 3)
+  standardCost  Decimal  @default(0) @map("standard_cost") @db.Decimal(18, 4)
+  sellingPrice  Decimal  @default(0) @map("selling_price") @db.Decimal(18, 4)
+  isActive      Boolean  @default(true) @map("is_active")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz
+  @@unique([companyId, itemCode])
+  @@index([companyId, name])
+  @@map("items")
+}

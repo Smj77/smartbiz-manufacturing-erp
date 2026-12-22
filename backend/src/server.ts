@@ -45,6 +45,21 @@ const purchaseOrderInput = z.object({
   })).min(1).max(100).refine((lines) => new Set(lines.map((line) => line.itemId)).size === lines.length, "Each item can appear once per purchase order.")
 }).refine((data) => Boolean(data.supplierId) !== Boolean(data.newSupplierName), "Select an existing supplier or enter a new supplier name.");
 
+const salesOrderInput = z.object({
+  orderNumber: z.string().trim().min(1).max(40),
+  orderDate: z.string().date(),
+  status: z.enum(["DRAFT", "ORDERED"]),
+  customerId: z.string().uuid().optional(),
+  newCustomerName: z.string().trim().min(1).max(160).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  lines: z.array(z.object({
+    itemId: z.string().uuid(),
+    quantity: z.number().finite().positive().max(999999999999),
+    rate: z.number().finite().min(0).max(999999999999),
+    taxPercent: z.number().finite().min(0).max(100)
+  })).min(1).max(100).refine((lines) => new Set(lines.map((line) => line.itemId)).size === lines.length, "Each item can appear once per sales order.")
+}).refine((data) => Boolean(data.customerId) !== Boolean(data.newCustomerName), "Select an existing customer or enter a new customer name.");
+
 const optionalEmail = z.preprocess((value) => value === "" ? undefined : value, z.string().trim().email().max(160).optional());
 const siteInput = z.object({
   siteCode: z.string().trim().min(1).max(40),
@@ -70,6 +85,30 @@ const supplierInput = z.object({
   openingBalance: z.number().finite().min(0).default(0),
   sites: z.array(siteInput).min(1).max(30).refine((sites) => new Set(sites.map((site) => site.siteCode.toLowerCase())).size === sites.length, "Site codes must be unique for a supplier.").refine((sites) => sites.filter((site) => site.isPrimary).length <= 1, "Only one site can be primary.")
 });
+const customerSiteInput = z.object({
+  siteCode: z.string().trim().min(1).max(40),
+  siteName: z.string().trim().min(1).max(120),
+  siteType: z.enum(["SALES", "DELIVERY", "BILLING", "BOTH"]),
+  contactPerson: z.string().trim().max(120).optional(),
+  phone: z.string().trim().max(30).optional(),
+  email: optionalEmail,
+  gstin: z.string().trim().max(15).optional(),
+  address: z.string().trim().max(2000).optional(),
+  city: z.string().trim().max(80).optional(),
+  state: z.string().trim().max(80).optional(),
+  postalCode: z.string().trim().max(12).optional(),
+  isPrimary: z.boolean().default(false)
+});
+const customerInput = z.object({
+  name: z.string().trim().min(1).max(160),
+  contactPerson: z.string().trim().max(120).optional(),
+  phone: z.string().trim().max(30).optional(),
+  email: optionalEmail,
+  gstin: z.string().trim().max(15).optional(),
+  address: z.string().trim().max(2000).optional(),
+  openingBalance: z.number().finite().min(0).default(0),
+  sites: z.array(customerSiteInput).min(1).max(30).refine((sites) => new Set(sites.map((site) => site.siteCode.toLowerCase())).size === sites.length, "Site codes must be unique for a customer.").refine((sites) => sites.filter((site) => site.isPrimary).length <= 1, "Only one site can be primary.")
+});
 
 function errorMessage(error: unknown) {
   const diagnostic = error && typeof error === "object" ? error as { name?: string; code?: string } : {};
@@ -87,15 +126,68 @@ app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", service: "smartbiz-backend", version: "0.1.0" });
 });
 
-app.get("/api/dashboard/summary", (_req, res) => {
-  // Demo response until authentication and database-backed queries are implemented.
-  res.json({
-    todaySales: 24500,
-    purchasesToday: 12800,
-    lowStockItems: 4,
-    openProductionOrders: 6,
-    pendingCustomerDues: 78500
-  });
+app.get("/api/dashboard/summary", async (_req, res) => {
+  try {
+    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    if (!company) return res.json({ todaySales: 0, purchasesToday: 0, lowStockItems: 0, openProductionOrders: 0, recentActivity: [], asOf: new Date().toISOString() });
+
+    const [sales, purchases, lowStock, production, recentSales, recentPurchases, recentProduction] = await Promise.all([
+      prisma.$queryRaw<Array<{ total: Prisma.Decimal }>>`
+        SELECT COALESCE(SUM(line.line_total), 0) AS total
+        FROM sales_orders order_header
+        LEFT JOIN sales_order_lines line ON line.sales_order_id = order_header.id
+        WHERE order_header.company_id = ${company.id}::uuid
+          AND order_header.status = 'ORDERED' AND order_header.order_date = CURRENT_DATE
+      `,
+      prisma.$queryRaw<Array<{ total: Prisma.Decimal }>>`
+        SELECT COALESCE(SUM(line.line_total), 0) AS total
+        FROM purchase_orders order_header
+        LEFT JOIN purchase_order_lines line ON line.purchase_order_id = order_header.id
+        WHERE order_header.company_id = ${company.id}::uuid
+          AND order_header.status = 'ORDERED' AND order_header.order_date = CURRENT_DATE
+      `,
+      prisma.$queryRaw<Array<{ count: bigint }>>`
+        SELECT COUNT(*) AS count
+        FROM items i
+        LEFT JOIN (
+          SELECT item_id, SUM(quantity) AS quantity
+          FROM stock_balances
+          WHERE company_id = ${company.id}::uuid
+          GROUP BY item_id
+        ) stock ON stock.item_id = i.id
+        WHERE i.company_id = ${company.id}::uuid AND i.is_active = TRUE
+          AND i.minimum_stock > 0 AND COALESCE(stock.quantity, 0) <= i.minimum_stock
+      `,
+      prisma.$queryRaw<Array<{ count: bigint }>>`
+        SELECT COUNT(*) AS count FROM production_orders
+        WHERE company_id = ${company.id}::uuid AND status IN ('RELEASED', 'IN_PROGRESS')
+      `,
+      prisma.salesOrder.findMany({ where: { companyId: company.id }, include: { customer: { select: { name: true } }, lines: { select: { lineTotal: true } } }, orderBy: { createdAt: "desc" }, take: 5 }),
+      prisma.purchaseOrder.findMany({ where: { companyId: company.id }, include: { supplier: { select: { name: true } }, lines: { select: { lineTotal: true } } }, orderBy: { createdAt: "desc" }, take: 5 }),
+      prisma.$queryRaw<Array<{ id: string; order_number: string; status: string; created_at: Date }>>`
+        SELECT id, order_number, status, created_at FROM production_orders
+        WHERE company_id = ${company.id}::uuid
+        ORDER BY created_at DESC LIMIT 5
+      `
+    ]);
+
+    const recentActivity = [
+      ...recentSales.map((order) => ({ id: order.id, kind: "Sales order", number: order.orderNumber, party: order.customer.name, status: order.status, total: order.lines.reduce((sum, line) => sum + Number(line.lineTotal), 0), createdAt: order.createdAt })),
+      ...recentPurchases.map((order) => ({ id: order.id, kind: "Purchase order", number: order.poNumber, party: order.supplier.name, status: order.status, total: order.lines.reduce((sum, line) => sum + Number(line.lineTotal), 0), createdAt: order.createdAt })),
+      ...recentProduction.map((order) => ({ id: order.id, kind: "Production order", number: order.order_number, party: "", status: order.status, total: 0, createdAt: order.created_at }))
+    ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, 8);
+
+    res.json({
+      todaySales: Number(sales[0]?.total ?? 0),
+      purchasesToday: Number(purchases[0]?.total ?? 0),
+      lowStockItems: Number(lowStock[0]?.count ?? 0),
+      openProductionOrders: Number(production[0]?.count ?? 0),
+      recentActivity,
+      asOf: new Date().toISOString()
+    });
+  } catch (error) {
+    res.status(503).json({ error: errorMessage(error) });
+  }
 });
 
 app.get("/api/items/options", async (_req, res) => {
@@ -401,6 +493,203 @@ app.put("/api/purchases/:id", async (req, res) => {
       ? error.message
       : errorMessage(error);
     res.status(400).json({ error: message });
+  }
+});
+
+app.get("/api/sales/options", async (_req, res) => {
+  try {
+    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    if (!company) return res.json({ customers: [], items: [] });
+    const [customers, items] = await Promise.all([
+      prisma.customer.findMany({ where: { companyId: company.id, isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
+      prisma.item.findMany({ where: { companyId: company.id, isActive: true }, include: { unit: true }, orderBy: { name: "asc" } })
+    ]);
+    res.json({ customers, items: items.map((item) => ({ id: item.id, code: item.itemCode, name: item.name, unit: item.unit.code, sellingPrice: Number(item.sellingPrice) })) });
+  } catch (error) {
+    res.status(503).json({ error: errorMessage(error) });
+  }
+});
+
+app.get("/api/sales", async (_req, res) => {
+  try {
+    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    if (!company) return res.json([]);
+    const orders = await prisma.salesOrder.findMany({ where: { companyId: company.id }, include: { customer: true, lines: true }, orderBy: [{ orderDate: "desc" }, { createdAt: "desc" }] });
+    res.json(orders.map((order) => ({ id: order.id, number: order.orderNumber, customer: order.customer.name, date: order.orderDate.toISOString().slice(0, 10), status: order.status, lineCount: order.lines.length, total: order.lines.reduce((sum, line) => sum + Number(line.lineTotal), 0) })));
+  } catch (error) {
+    res.status(503).json({ error: errorMessage(error) });
+  }
+});
+
+app.get("/api/sales/:id", async (req, res) => {
+  const id = z.string().uuid().safeParse(req.params.id);
+  if (!id.success) return res.status(400).json({ error: "Invalid sales order id." });
+  try {
+    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    if (!company) return res.status(404).json({ error: "Sales order not found." });
+    const order = await prisma.salesOrder.findFirst({ where: { id: id.data, companyId: company.id }, include: { customer: true, lines: { include: { item: true } } } });
+    if (!order) return res.status(404).json({ error: "Sales order not found." });
+    res.json({ id: order.id, number: order.orderNumber, customerId: order.customerId, customer: order.customer.name, date: order.orderDate.toISOString().slice(0, 10), status: order.status, notes: order.notes ?? "", lines: order.lines.map((line) => ({ itemId: line.itemId, code: line.item.itemCode, name: line.item.name, quantity: Number(line.quantity), rate: Number(line.rate), taxPercent: Number(line.taxPercent), total: Number(line.lineTotal) })), total: order.lines.reduce((sum, line) => sum + Number(line.lineTotal), 0) });
+  } catch (error) {
+    res.status(503).json({ error: errorMessage(error) });
+  }
+});
+
+app.post("/api/sales", async (req, res) => {
+  const parsed = salesOrderInput.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Enter an order number, date, customer, status, and at least one valid item line." });
+  try {
+    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    if (!company) return res.status(409).json({ error: "Create a company before adding sales orders." });
+    const itemIds = parsed.data.lines.map((line) => line.itemId);
+    const validItems = await prisma.item.findMany({ where: { companyId: company.id, isActive: true, id: { in: itemIds } }, select: { id: true } });
+    if (validItems.length !== itemIds.length) return res.status(400).json({ error: "One or more selected items are unavailable for this company." });
+    const order = await prisma.$transaction(async (tx) => {
+      let customerId = parsed.data.customerId;
+      if (customerId) {
+        const customer = await tx.customer.findFirst({ where: { id: customerId, companyId: company.id, isActive: true }, select: { id: true } });
+        if (!customer) throw new Error("Select an active customer for this company.");
+      } else {
+        const name = parsed.data.newCustomerName!;
+        const existing = await tx.customer.findUnique({ where: { companyId_name: { companyId: company.id, name } }, select: { id: true } });
+        customerId = (existing ?? await tx.customer.create({ data: { companyId: company.id, name }, select: { id: true } })).id;
+      }
+      return tx.salesOrder.create({ data: { companyId: company.id, customerId, orderNumber: parsed.data.orderNumber, orderDate: new Date(`${parsed.data.orderDate}T00:00:00.000Z`), status: parsed.data.status, notes: parsed.data.notes || null, lines: { create: parsed.data.lines.map((line) => ({ itemId: line.itemId, quantity: line.quantity, rate: line.rate, taxPercent: line.taxPercent, lineTotal: Math.round((line.quantity * line.rate * (1 + line.taxPercent / 100) + Number.EPSILON) * 100) / 100 })) } }, include: { customer: true, lines: { include: { item: true } } } });
+    });
+    res.status(201).json({ id: order.id, number: order.orderNumber, customer: order.customer.name, date: order.orderDate.toISOString().slice(0, 10), status: order.status, lines: order.lines.map((line) => ({ itemId: line.itemId, code: line.item.itemCode, name: line.item.name, quantity: Number(line.quantity), rate: Number(line.rate), taxPercent: Number(line.taxPercent), total: Number(line.lineTotal) })), total: order.lines.reduce((sum, line) => sum + Number(line.lineTotal), 0) });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return res.status(409).json({ error: "This sales order number already exists for the company." });
+    res.status(400).json({ error: error instanceof Error && error.message === "Select an active customer for this company." ? error.message : errorMessage(error) });
+  }
+});
+
+app.put("/api/sales/:id", async (req, res) => {
+  const id = z.string().uuid().safeParse(req.params.id);
+  const parsed = salesOrderInput.safeParse(req.body);
+  if (!id.success) return res.status(400).json({ error: "Invalid sales order id." });
+  if (!parsed.success) return res.status(400).json({ error: "Enter an order number, date, customer, status, and at least one valid item line." });
+  try {
+    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    if (!company) return res.status(404).json({ error: "Sales order not found." });
+    const existing = await prisma.salesOrder.findFirst({ where: { id: id.data, companyId: company.id } });
+    if (!existing) return res.status(404).json({ error: "Sales order not found." });
+    if (existing.status !== "DRAFT") return res.status(409).json({ error: "Only draft sales orders can be edited." });
+    const itemIds = parsed.data.lines.map((line) => line.itemId);
+    const validItems = await prisma.item.findMany({ where: { companyId: company.id, isActive: true, id: { in: itemIds } }, select: { id: true } });
+    if (validItems.length !== itemIds.length) return res.status(400).json({ error: "One or more selected items are unavailable for this company." });
+    const order = await prisma.$transaction(async (tx) => {
+      let customerId = parsed.data.customerId;
+      if (customerId) {
+        const customer = await tx.customer.findFirst({ where: { id: customerId, companyId: company.id, isActive: true }, select: { id: true } });
+        if (!customer) throw new Error("Select an active customer for this company.");
+      } else {
+        const name = parsed.data.newCustomerName!;
+        const match = await tx.customer.findUnique({ where: { companyId_name: { companyId: company.id, name } }, select: { id: true } });
+        customerId = (match ?? await tx.customer.create({ data: { companyId: company.id, name }, select: { id: true } })).id;
+      }
+      return tx.salesOrder.update({ where: { id: existing.id }, data: { customerId, orderNumber: parsed.data.orderNumber, orderDate: new Date(`${parsed.data.orderDate}T00:00:00.000Z`), status: parsed.data.status, notes: parsed.data.notes || null, lines: { deleteMany: {}, create: parsed.data.lines.map((line) => ({ itemId: line.itemId, quantity: line.quantity, rate: line.rate, taxPercent: line.taxPercent, lineTotal: Math.round((line.quantity * line.rate * (1 + line.taxPercent / 100) + Number.EPSILON) * 100) / 100 })) } }, include: { customer: true, lines: { include: { item: true } } } });
+    });
+    res.json({ id: order.id, number: order.orderNumber, customer: order.customer.name, date: order.orderDate.toISOString().slice(0, 10), status: order.status, lines: order.lines.map((line) => ({ itemId: line.itemId, code: line.item.itemCode, name: line.item.name, quantity: Number(line.quantity), rate: Number(line.rate), taxPercent: Number(line.taxPercent), total: Number(line.lineTotal) })), total: order.lines.reduce((sum, line) => sum + Number(line.lineTotal), 0) });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return res.status(409).json({ error: "This sales order number already exists for the company." });
+    res.status(400).json({ error: error instanceof Error && error.message === "Select an active customer for this company." ? error.message : errorMessage(error) });
+  }
+});
+
+app.get("/api/customers", async (_req, res) => {
+  try {
+    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    if (!company) return res.json([]);
+    const customers = await prisma.customer.findMany({
+      where: { companyId: company.id, isActive: true },
+      include: { sites: { where: { isActive: true }, orderBy: [{ isPrimary: "desc" }, { siteName: "asc" }] } },
+      orderBy: { name: "asc" }
+    });
+    res.json(customers.map((customer) => ({
+      id: customer.id,
+      name: customer.name,
+      contactPerson: customer.contactPerson,
+      phone: customer.phone,
+      email: customer.email,
+      gstin: customer.gstin,
+      address: customer.address,
+      openingBalance: Number(customer.openingBalance),
+      sites: customer.sites.map((site) => ({ id: site.id, siteCode: site.siteCode, siteName: site.siteName, siteType: site.siteType, city: site.city, state: site.state, isPrimary: site.isPrimary }))
+    })));
+  } catch (error) {
+    res.status(503).json({ error: errorMessage(error) });
+  }
+});
+
+app.post("/api/customers", async (req, res) => {
+  const parsed = customerInput.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Enter a customer name and at least one valid site." });
+  try {
+    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    if (!company) return res.status(409).json({ error: "Create a company before adding customers." });
+    const customer = await prisma.customer.create({ data: {
+      companyId: company.id,
+      name: parsed.data.name,
+      contactPerson: parsed.data.contactPerson || null,
+      phone: parsed.data.phone || null,
+      email: parsed.data.email || null,
+      gstin: parsed.data.gstin || null,
+      address: parsed.data.address || null,
+      openingBalance: parsed.data.openingBalance,
+      sites: { create: parsed.data.sites.map((site, index) => ({
+        company: { connect: { id: company.id } },
+        siteCode: site.siteCode,
+        siteName: site.siteName,
+        siteType: site.siteType,
+        contactPerson: site.contactPerson || null,
+        phone: site.phone || null,
+        email: site.email || null,
+        gstin: site.gstin || null,
+        address: site.address || null,
+        city: site.city || null,
+        state: site.state || null,
+        postalCode: site.postalCode || null,
+        isPrimary: site.isPrimary || index === 0
+      })) }
+    }, include: { sites: true } });
+    res.status(201).json({ id: customer.id, name: customer.name, sites: customer.sites.map((site) => ({ id: site.id, siteCode: site.siteCode, siteName: site.siteName, siteType: site.siteType, isPrimary: site.isPrimary })) });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return res.status(409).json({ error: "A customer with this name or site code already exists." });
+    res.status(400).json({ error: errorMessage(error) });
+  }
+});
+
+app.post("/api/customers/:customerId/sites", async (req, res) => {
+  const parsed = customerSiteInput.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Enter a valid customer site code and name." });
+  try {
+    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    if (!company) return res.status(409).json({ error: "Create a company before adding customer sites." });
+    const customer = await prisma.customer.findFirst({ where: { id: req.params.customerId, companyId: company.id, isActive: true }, select: { id: true } });
+    if (!customer) return res.status(404).json({ error: "Customer not found." });
+    const site = await prisma.$transaction(async (tx) => {
+      if (parsed.data.isPrimary) await tx.customerSite.updateMany({ where: { customerId: customer.id, isPrimary: true }, data: { isPrimary: false } });
+      return tx.customerSite.create({ data: {
+        companyId: company.id,
+        customerId: customer.id,
+        siteCode: parsed.data.siteCode,
+        siteName: parsed.data.siteName,
+        siteType: parsed.data.siteType,
+        contactPerson: parsed.data.contactPerson || null,
+        phone: parsed.data.phone || null,
+        email: parsed.data.email || null,
+        gstin: parsed.data.gstin || null,
+        address: parsed.data.address || null,
+        city: parsed.data.city || null,
+        state: parsed.data.state || null,
+        postalCode: parsed.data.postalCode || null,
+        isPrimary: parsed.data.isPrimary
+      } });
+    });
+    res.status(201).json({ id: site.id, siteCode: site.siteCode, siteName: site.siteName, siteType: site.siteType, isPrimary: site.isPrimary });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return res.status(409).json({ error: "That site code already exists for this customer." });
+    res.status(400).json({ error: errorMessage(error) });
   }
 });
 

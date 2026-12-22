@@ -128,6 +128,30 @@ CREATE TABLE customers (
   UNIQUE(company_id, name)
 );
 
+CREATE TABLE customer_sites (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id UUID NOT NULL REFERENCES companies(id),
+  customer_id UUID NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+  site_code VARCHAR(40) NOT NULL,
+  site_name VARCHAR(120) NOT NULL,
+  site_type VARCHAR(20) NOT NULL DEFAULT 'SALES' CHECK (site_type IN ('SALES','DELIVERY','BILLING','BOTH')),
+  contact_person VARCHAR(120),
+  phone VARCHAR(30),
+  email VARCHAR(160),
+  gstin VARCHAR(15),
+  address TEXT,
+  city VARCHAR(80),
+  state VARCHAR(80),
+  postal_code VARCHAR(12),
+  is_primary BOOLEAN NOT NULL DEFAULT FALSE,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(customer_id, site_code)
+);
+
+CREATE INDEX idx_customer_sites_company_customer ON customer_sites(company_id, customer_id);
+CREATE UNIQUE INDEX idx_customer_sites_one_primary ON customer_sites(customer_id) WHERE is_primary;
+
 CREATE TABLE warehouses (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id UUID NOT NULL REFERENCES companies(id),
@@ -157,6 +181,28 @@ CREATE TABLE purchase_order_lines (
   quantity NUMERIC(18,3) NOT NULL CHECK (quantity > 0),
   rate NUMERIC(18,4) NOT NULL CHECK (rate >= 0),
   tax_percent NUMERIC(6,3) NOT NULL DEFAULT 0,
+  line_total NUMERIC(18,2) NOT NULL
+);
+
+CREATE TABLE sales_orders (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id UUID NOT NULL REFERENCES companies(id),
+  customer_id UUID NOT NULL REFERENCES customers(id),
+  order_number VARCHAR(40) NOT NULL,
+  order_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  status VARCHAR(20) NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT','ORDERED','CANCELLED')),
+  notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(company_id, order_number)
+);
+
+CREATE TABLE sales_order_lines (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  sales_order_id UUID NOT NULL REFERENCES sales_orders(id) ON DELETE CASCADE,
+  item_id UUID NOT NULL REFERENCES items(id),
+  quantity NUMERIC(18,3) NOT NULL CHECK (quantity > 0),
+  rate NUMERIC(18,4) NOT NULL CHECK (rate >= 0),
+  tax_percent NUMERIC(6,3) NOT NULL DEFAULT 0 CHECK (tax_percent BETWEEN 0 AND 100),
   line_total NUMERIC(18,2) NOT NULL
 );
 
@@ -271,5 +317,6 @@ CREATE TABLE expenses (
 CREATE INDEX idx_items_company_name ON items(company_id, name);
 CREATE INDEX idx_inventory_company_item_date ON inventory_transactions(company_id, item_id, transaction_date);
 CREATE INDEX idx_purchase_company_date ON purchase_orders(company_id, order_date);
+CREATE INDEX idx_sales_company_date ON sales_orders(company_id, order_date);
 CREATE INDEX idx_production_company_status ON production_orders(company_id, status);
 CREATE INDEX idx_expenses_company_date ON expenses(company_id, expense_date);

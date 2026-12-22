@@ -15,6 +15,7 @@ build/
 coverage/
 .vite/
 .cache/
+*.tsbuildinfo
 
 # Database files and backups
 *.db

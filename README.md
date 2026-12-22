@@ -23,6 +23,7 @@ Create a PostgreSQL database named `smartbiz_erp`, then run:
 
 ```bash
 psql -d smartbiz_erp -f database/schema.sql
+psql -d smartbiz_erp -f database/seed.sql
 ```
 
 Alternatively, configure Prisma in `backend/.env` and use Prisma migrations.

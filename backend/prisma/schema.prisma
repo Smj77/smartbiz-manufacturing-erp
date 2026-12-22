@@ -13,6 +13,8 @@ model Company {
   gstin     String?  @db.VarChar(15)
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
   users     User[]
+  units     Unit[]
+  items     Item[]
   @@map("companies")
 }
 
@@ -33,6 +35,8 @@ model Unit {
   code          String @db.VarChar(12)
   name          String @db.VarChar(50)
   decimalPlaces Int    @default(3) @map("decimal_places") @db.SmallInt
+  company       Company @relation(fields: [companyId], references: [id])
+  items         Item[]
   @@unique([companyId, code])
   @@map("units")
 }
@@ -40,6 +44,7 @@ model Unit {
 model Item {
   id            String   @id @default(uuid()) @db.Uuid
   companyId     String   @map("company_id") @db.Uuid
+  unitId        String   @map("unit_id") @db.Uuid
   itemCode      String   @map("item_code") @db.VarChar(50)
   name          String   @db.VarChar(160)
   itemType      String   @map("item_type") @db.VarChar(20)
@@ -48,6 +53,8 @@ model Item {
   sellingPrice  Decimal  @default(0) @map("selling_price") @db.Decimal(18, 4)
   isActive      Boolean  @default(true) @map("is_active")
   createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz
+  company       Company  @relation(fields: [companyId], references: [id])
+  unit          Unit     @relation(fields: [unitId], references: [id])
   @@unique([companyId, itemCode])
   @@index([companyId, name])
   @@map("items")

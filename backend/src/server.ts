@@ -4,6 +4,7 @@ import helmet from "helmet";
 import dotenv from "dotenv";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
+import { clearSessionCookie, hashPassword, newSessionToken, passwordPolicy, readCookie, sha256, sessionCookie, verifyPassword } from "./security";
 
 dotenv.config();
 console.log(`DATABASE_URL loaded: ${Boolean(process.env.DATABASE_URL)}`);
@@ -11,8 +12,118 @@ console.log(`DATABASE_URL loaded: ${Boolean(process.env.DATABASE_URL)}`);
 const app = express();
 const prisma = new PrismaClient();
 app.use(helmet());
-app.use(cors({ origin: process.env.FRONTEND_ORIGIN?.split(",") ?? ["http://localhost:5173", "http://127.0.0.1:5173"] }));
+app.use(cors({ origin: process.env.FRONTEND_ORIGIN?.split(",") ?? ["http://localhost:5173", "http://127.0.0.1:5173"], credentials: true }));
 app.use(express.json());
+
+type SmartBizAuth = { userId: string; companyId: string; sessionId: string; permissions: Set<string>; roleNames: string[] };
+declare global { namespace Express { interface Request { smartbizAuth?: SmartBizAuth } } }
+
+const cookieSecure = process.env.NODE_ENV === "production";
+const cookieName = "smartbiz_session";
+const loginInput = z.object({ identifier: z.string().trim().min(3).max(160), password: z.string().min(1).max(200) });
+
+const loadSession = async (req: express.Request) => {
+  const token = readCookie(req.headers.cookie, cookieName);
+  if (!token) return null;
+  const session = await prisma.authSession.findFirst({
+    where: { tokenHash: sha256(token), revokedAt: null, expiresAt: { gt: new Date() } },
+    include: { user: { select: { id: true, companyId: true, isActive: true, roles: { include: { role: { include: { permissions: { include: { permission: true } } } } } } } } }
+  });
+  if (!session || !session.user.isActive || session.companyId !== session.user.companyId) return null;
+  const assignedRoles = session.user.roles.map((assignment) => assignment.role).filter((role) => role.isActive && role.companyId === session.companyId);
+  const permissions = new Set(assignedRoles.flatMap((role) => role.permissions.filter((entry) => entry.companyId === session.companyId).map((entry) => `${entry.permission.module}:${entry.permission.action}`)));
+  return { session, auth: { userId: session.user.id, companyId: session.companyId, sessionId: session.id, permissions, roleNames: assignedRoles.map((role) => role.name) } satisfies SmartBizAuth };
+};
+
+const requireAuth: express.RequestHandler = async (req, res, next) => {
+  try {
+    const loaded = await loadSession(req);
+    if (!loaded) return res.status(401).json({ error: "Sign in to continue." });
+    req.smartbizAuth = loaded.auth;
+    next();
+  } catch (error) { res.status(503).json({ error: errorMessage(error) }); }
+};
+
+const requirePermission = (module: string, action: string): express.RequestHandler => (req, res, next) => {
+  const auth = req.smartbizAuth;
+  if (!auth) return res.status(401).json({ error: "Sign in to continue." });
+  if (!auth.permissions.has(`${module}:${action}`)) return res.status(403).json({ error: "You do not have permission to perform this action." });
+  next();
+};
+
+const requireSettingsAdmin: express.RequestHandler = (req, res, next) => {
+  if (!req.smartbizAuth) return res.status(401).json({ error: "Sign in to continue." });
+  if (!req.smartbizAuth.roleNames.some((name) => name === "Super Admin" || name === "Company Admin")) {
+    return res.status(403).json({ error: "Company administrator access is required." });
+  }
+  next();
+};
+
+const userPageInput = z.object({ page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(20), search: z.string().trim().max(120).default("") });
+const companySettingsInput = z.object({ name: z.string().trim().min(1).max(160), legalName: z.string().trim().max(200).optional(), gstin: z.string().trim().max(15).optional(), pan: z.string().trim().max(10).optional(), email: z.preprocess((v) => v === "" ? undefined : v, z.string().email().max(160).optional()), phone: z.string().trim().max(30).optional(), address: z.string().trim().max(2000).optional(), stateCode: z.string().trim().max(2).optional(), currencyCode: z.string().trim().length(3), financialYearStartMonth: z.number().int().min(1).max(12), dateFormat: z.enum(["DD-MM-YYYY", "DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"]), timeFormat: z.enum(["12h", "24h"]), timezone: z.string().trim().min(1).max(80) });
+const userCreateInput = z.object({ fullName: z.string().trim().min(1).max(120), username: z.string().trim().min(3).max(60).regex(/^[a-zA-Z0-9._-]+$/), email: z.string().trim().email().max(160), password: z.string().min(12).max(200), roleIds: z.array(z.string().uuid()).min(1).max(20) });
+const userUpdateInput = z.object({ fullName: z.string().trim().min(1).max(120), username: z.string().trim().min(3).max(60).regex(/^[a-zA-Z0-9._-]+$/), email: z.string().trim().email().max(160), isActive: z.boolean(), roleIds: z.array(z.string().uuid()).min(1).max(20) });
+const customRoleInput = z.object({ name: z.string().trim().min(2).max(60), description: z.string().trim().max(240).optional(), permissionIds: z.array(z.string().uuid()).max(300) });
+const preferencesInput = z.array(z.object({ key: z.enum(["lowStock", "purchase", "production", "sales", "approval"]), inAppEnabled: z.boolean(), emailEnabled: z.boolean() })).max(10);
+const applicationSettingsInput = z.object({
+  inventory: z.object({ allowNegativeStock: z.boolean(), defaultWarehouseId: z.string().uuid().or(z.literal("")), valuationMethod: z.enum(["weighted_average", "fifo", "standard_cost"]) }),
+  purchase: z.object({ approvalRequired: z.boolean(), documentPrefix: z.string().trim().min(1).max(12), nextNumber: z.number().int().min(1), defaultPaymentTerms: z.string().trim().max(80) }),
+  sales: z.object({ approvalRequired: z.boolean(), orderPrefix: z.string().trim().min(1).max(12), invoicePrefix: z.string().trim().min(1).max(12), nextNumber: z.number().int().min(1) }),
+  production: z.object({ approvalRequired: z.boolean(), orderPrefix: z.string().trim().min(1).max(12), nextNumber: z.number().int().min(1), issuePolicy: z.enum(["manual", "backflush"]) }),
+  general: z.object({ mandatoryFields: z.array(z.string().trim().min(1).max(60)).max(50) })
+});
+
+const getCurrentCompany = (req: express.Request) => prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
+
+const audit = async (auth: SmartBizAuth, action: string, entityType: string, entityId?: string, details?: Record<string, unknown>) => {
+  await prisma.auditLog.create({ data: { companyId: auth.companyId, actorUserId: auth.userId, action, entityType, entityId, details: details as Prisma.InputJsonValue | undefined } });
+};
+
+app.post("/api/auth/login", async (req, res) => {
+  const parsed = loginInput.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Enter a valid username or email and password." });
+  const identifier = parsed.data.identifier.toLowerCase();
+  const identifierHash = sha256(identifier);
+  try {
+    const recentFailures = await prisma.loginHistory.count({ where: { identifierHash, succeeded: false, occurredAt: { gte: new Date(Date.now() - 15 * 60_000) } } });
+    if (recentFailures >= 10) return res.status(429).json({ error: "Too many sign-in attempts. Try again later." });
+    const users = await prisma.user.findMany({ where: { isActive: true, OR: [{ email: identifier }, { username: identifier }] }, take: 10, include: { company: { select: { name: true } } } });
+    let matched: (typeof users)[number] | undefined;
+    for (const user of users) if (await verifyPassword(parsed.data.password, user.passwordHash)) { matched = user; break; }
+    if (!matched) {
+      await prisma.loginHistory.create({ data: { identifierHash, succeeded: false } });
+      return res.status(401).json({ error: "Sign-in failed. Check your details and try again." });
+    }
+    const token = newSessionToken();
+    const expiresAt = new Date(Date.now() + 8 * 60 * 60_000);
+    const created = await prisma.$transaction(async (tx) => {
+      await tx.user.update({ where: { id: matched!.id }, data: { lastLoginAt: new Date() } });
+      await tx.loginHistory.create({ data: { companyId: matched!.companyId, userId: matched!.id, identifierHash, succeeded: true } });
+      return tx.authSession.create({ data: { companyId: matched!.companyId, userId: matched!.id, tokenHash: sha256(token), expiresAt } });
+    });
+    res.setHeader("Set-Cookie", sessionCookie(token, 8 * 60 * 60, cookieSecure));
+    res.json({ user: { id: matched.id, fullName: matched.fullName, username: matched.username, email: matched.email, companyName: matched.company.name }, expiresAt: created.expiresAt });
+  } catch (error) { res.status(503).json({ error: errorMessage(error) }); }
+});
+
+app.post("/api/auth/logout", async (req, res) => {
+  const token = readCookie(req.headers.cookie, cookieName);
+  if (token) await prisma.authSession.updateMany({ where: { tokenHash: sha256(token), revokedAt: null }, data: { revokedAt: new Date() } });
+  res.setHeader("Set-Cookie", clearSessionCookie(cookieSecure));
+  res.status(204).end();
+});
+
+app.get("/api/auth/me", requireAuth, async (req, res) => {
+  const auth = req.smartbizAuth!;
+  const user = await prisma.user.findFirst({ where: { id: auth.userId, companyId: auth.companyId }, include: { company: { select: { name: true } } } });
+  if (!user) return res.status(401).json({ error: "Session is no longer valid." });
+  res.json({ user: { id: user.id, fullName: user.fullName, username: user.username, email: user.email, companyName: user.company.name }, roles: auth.roleNames, permissions: [...auth.permissions] });
+});
+
+app.use("/api", (req, res, next) => {
+  if (req.path === "/health" || req.path.startsWith("/auth/")) return next();
+  return requireAuth(req, res, next);
+});
 
 const itemTypes = {
   "Raw Material": "RAW_MATERIAL",
@@ -154,9 +265,9 @@ app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", service: "smartbiz-backend", version: "0.1.0" });
 });
 
-app.get("/api/dashboard/summary", async (_req, res) => {
+app.get("/api/dashboard/summary", requirePermission("Dashboard", "view"), async (req, res) => {
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.json({ todaySales: 0, purchasesToday: 0, lowStockItems: 0, openProductionOrders: 0, recentActivity: [], asOf: new Date().toISOString() });
 
     const [sales, purchases, lowStock, production, recentSales, recentPurchases, recentProduction] = await Promise.all([
@@ -218,9 +329,9 @@ app.get("/api/dashboard/summary", async (_req, res) => {
   }
 });
 
-app.get("/api/items/options", async (_req, res) => {
+app.get("/api/items/options", requirePermission("Masters", "view"), async (req, res) => {
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     const units = company
       ? await prisma.unit.findMany({ where: { companyId: company.id }, orderBy: { code: "asc" }, select: { code: true, name: true } })
       : [];
@@ -230,9 +341,9 @@ app.get("/api/items/options", async (_req, res) => {
   }
 });
 
-app.get("/api/items", async (_req, res) => {
+app.get("/api/items", requirePermission("Masters", "view"), async (req, res) => {
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.json([]);
     const rows = await prisma.item.findMany({
       where: { companyId: company.id, isActive: true },
@@ -260,12 +371,12 @@ app.get("/api/items", async (_req, res) => {
   }
 });
 
-app.post("/api/items", async (req, res) => {
+app.post("/api/items", requirePermission("Masters", "create"), async (req, res) => {
   const parsed = itemInput.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Enter a valid item code, name, type, unit, and non-negative stock values." });
 
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.status(409).json({ error: "Create a company and its units in the database before adding items." });
     const unit = await prisma.unit.findUnique({ where: { companyId_code: { companyId: company.id, code: parsed.data.unit } } });
     if (!unit) return res.status(400).json({ error: "Choose a unit configured for this company." });
@@ -321,9 +432,9 @@ app.post("/api/items", async (req, res) => {
   }
 });
 
-app.get("/api/purchases/options", async (_req, res) => {
+app.get("/api/purchases/options", requirePermission("Purchase", "view"), async (req, res) => {
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.json({ companyName: null, suppliers: [], warehouses: [], items: [] });
     const [suppliers, warehouses, items] = await Promise.all([
       prisma.supplier.findMany({ where: { companyId: company.id, isActive: true }, orderBy: { name: "asc" }, include: { sites: { where: { isActive: true }, orderBy: [{ isPrimary: "desc" }, { siteName: "asc" }], select: { id: true, siteCode: true, siteName: true, isPrimary: true } } } }),
@@ -343,9 +454,9 @@ app.get("/api/purchases/options", async (_req, res) => {
   }
 });
 
-app.get("/api/purchases", async (_req, res) => {
+app.get("/api/purchases", requirePermission("Purchase", "view"), async (req, res) => {
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.json([]);
     const orders = await prisma.purchaseOrder.findMany({
       where: { companyId: company.id },
@@ -367,11 +478,11 @@ app.get("/api/purchases", async (_req, res) => {
   }
 });
 
-app.get("/api/purchases/:id", async (req, res) => {
+app.get("/api/purchases/:id", requirePermission("Purchase", "view"), async (req, res) => {
   const id = z.string().uuid().safeParse(req.params.id);
   if (!id.success) return res.status(400).json({ error: "Invalid purchase order id." });
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.status(404).json({ error: "Purchase order not found." });
     const order = await prisma.purchaseOrder.findFirst({
       where: { id: id.data, companyId: company.id },
@@ -421,12 +532,12 @@ app.get("/api/purchases/:id", async (req, res) => {
   }
 });
 
-app.post("/api/purchases", async (req, res) => {
+app.post("/api/purchases", requirePermission("Purchase", "create"), async (req, res) => {
   const parsed = purchaseOrderInput.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Enter a purchase order number, date, supplier, status, and at least one valid item line." });
 
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.status(409).json({ error: "Create a company before adding purchase orders." });
     const requestedIds = parsed.data.lines.map((line) => line.itemId);
     const companyItems = await prisma.item.findMany({ where: { companyId: company.id, isActive: true, id: { in: requestedIds } }, select: { id: true } });
@@ -521,13 +632,13 @@ app.post("/api/purchases", async (req, res) => {
   }
 });
 
-app.put("/api/purchases/:id", async (req, res) => {
+app.put("/api/purchases/:id", requirePermission("Purchase", "edit"), async (req, res) => {
   const id = z.string().uuid().safeParse(req.params.id);
   const parsed = purchaseOrderInput.safeParse(req.body);
   if (!id.success) return res.status(400).json({ error: "Invalid purchase order id." });
   if (!parsed.success) return res.status(400).json({ error: "Enter a purchase order number, date, supplier, status, and at least one valid item line." });
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.status(404).json({ error: "Purchase order not found." });
     const existingOrder = await prisma.purchaseOrder.findFirst({ where: { id: id.data, companyId: company.id } });
     if (!existingOrder) return res.status(404).json({ error: "Purchase order not found." });
@@ -626,9 +737,9 @@ app.put("/api/purchases/:id", async (req, res) => {
   }
 });
 
-app.get("/api/sales/options", async (_req, res) => {
+app.get("/api/sales/options", requirePermission("Sales", "view"), async (req, res) => {
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.json({ customers: [], items: [] });
     const [customers, items] = await Promise.all([
       prisma.customer.findMany({ where: { companyId: company.id, isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
@@ -640,9 +751,9 @@ app.get("/api/sales/options", async (_req, res) => {
   }
 });
 
-app.get("/api/sales", async (_req, res) => {
+app.get("/api/sales", requirePermission("Sales", "view"), async (req, res) => {
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.json([]);
     const orders = await prisma.salesOrder.findMany({ where: { companyId: company.id }, include: { customer: true, lines: true }, orderBy: [{ orderDate: "desc" }, { createdAt: "desc" }] });
     res.json(orders.map((order) => ({ id: order.id, number: order.orderNumber, customer: order.customer.name, date: order.orderDate.toISOString().slice(0, 10), status: order.status, lineCount: order.lines.length, total: order.lines.reduce((sum, line) => sum + Number(line.lineTotal), 0) })));
@@ -651,11 +762,11 @@ app.get("/api/sales", async (_req, res) => {
   }
 });
 
-app.get("/api/sales/:id", async (req, res) => {
+app.get("/api/sales/:id", requirePermission("Sales", "view"), async (req, res) => {
   const id = z.string().uuid().safeParse(req.params.id);
   if (!id.success) return res.status(400).json({ error: "Invalid sales order id." });
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.status(404).json({ error: "Sales order not found." });
     const order = await prisma.salesOrder.findFirst({ where: { id: id.data, companyId: company.id }, include: { customer: true, lines: { include: { item: true } } } });
     if (!order) return res.status(404).json({ error: "Sales order not found." });
@@ -665,11 +776,11 @@ app.get("/api/sales/:id", async (req, res) => {
   }
 });
 
-app.post("/api/sales", async (req, res) => {
+app.post("/api/sales", requirePermission("Sales", "create"), async (req, res) => {
   const parsed = salesOrderInput.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Enter an order number, date, customer, status, and at least one valid item line." });
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.status(409).json({ error: "Create a company before adding sales orders." });
     const itemIds = parsed.data.lines.map((line) => line.itemId);
     const validItems = await prisma.item.findMany({ where: { companyId: company.id, isActive: true, id: { in: itemIds } }, select: { id: true } });
@@ -693,13 +804,13 @@ app.post("/api/sales", async (req, res) => {
   }
 });
 
-app.put("/api/sales/:id", async (req, res) => {
+app.put("/api/sales/:id", requirePermission("Sales", "edit"), async (req, res) => {
   const id = z.string().uuid().safeParse(req.params.id);
   const parsed = salesOrderInput.safeParse(req.body);
   if (!id.success) return res.status(400).json({ error: "Invalid sales order id." });
   if (!parsed.success) return res.status(400).json({ error: "Enter an order number, date, customer, status, and at least one valid item line." });
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.status(404).json({ error: "Sales order not found." });
     const existing = await prisma.salesOrder.findFirst({ where: { id: id.data, companyId: company.id } });
     if (!existing) return res.status(404).json({ error: "Sales order not found." });
@@ -726,9 +837,9 @@ app.put("/api/sales/:id", async (req, res) => {
   }
 });
 
-app.get("/api/customers", async (_req, res) => {
+app.get("/api/customers", requirePermission("Masters", "view"), async (req, res) => {
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.json([]);
     const customers = await prisma.customer.findMany({
       where: { companyId: company.id, isActive: true },
@@ -751,11 +862,11 @@ app.get("/api/customers", async (_req, res) => {
   }
 });
 
-app.post("/api/customers", async (req, res) => {
+app.post("/api/customers", requirePermission("Masters", "create"), async (req, res) => {
   const parsed = customerInput.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Enter a customer name and at least one valid site." });
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.status(409).json({ error: "Create a company before adding customers." });
     const customer = await prisma.customer.create({ data: {
       companyId: company.id,
@@ -789,13 +900,13 @@ app.post("/api/customers", async (req, res) => {
   }
 });
 
-app.post("/api/customers/:customerId/sites", async (req, res) => {
+app.post("/api/customers/:customerId/sites", requirePermission("Masters", "create"), async (req, res) => {
   const parsed = customerSiteInput.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Enter a valid customer site code and name." });
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.status(409).json({ error: "Create a company before adding customer sites." });
-    const customer = await prisma.customer.findFirst({ where: { id: req.params.customerId, companyId: company.id, isActive: true }, select: { id: true } });
+    const customer = await prisma.customer.findFirst({ where: { id: String(req.params.customerId), companyId: company.id, isActive: true }, select: { id: true } });
     if (!customer) return res.status(404).json({ error: "Customer not found." });
     const site = await prisma.$transaction(async (tx) => {
       if (parsed.data.isPrimary) await tx.customerSite.updateMany({ where: { customerId: customer.id, isPrimary: true }, data: { isPrimary: false } });
@@ -823,9 +934,9 @@ app.post("/api/customers/:customerId/sites", async (req, res) => {
   }
 });
 
-app.get("/api/suppliers", async (_req, res) => {
+app.get("/api/suppliers", requirePermission("Masters", "view"), async (req, res) => {
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.json([]);
     const suppliers = await prisma.supplier.findMany({
       where: { companyId: company.id, isActive: true },
@@ -854,11 +965,11 @@ app.get("/api/suppliers", async (_req, res) => {
   }
 });
 
-app.post("/api/suppliers", async (req, res) => {
+app.post("/api/suppliers", requirePermission("Masters", "create"), async (req, res) => {
   const parsed = supplierInput.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Enter a supplier name and at least one valid site." });
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.status(409).json({ error: "Create a company before adding suppliers." });
     const supplier = await prisma.supplier.create({
       data: {
@@ -903,13 +1014,13 @@ app.post("/api/suppliers", async (req, res) => {
   }
 });
 
-app.post("/api/suppliers/:supplierId/sites", async (req, res) => {
+app.post("/api/suppliers/:supplierId/sites", requirePermission("Masters", "create"), async (req, res) => {
   const parsed = siteInput.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Enter a valid supplier site code and name." });
   try {
-    const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.status(409).json({ error: "Create a company before adding supplier sites." });
-    const supplier = await prisma.supplier.findFirst({ where: { id: req.params.supplierId, companyId: company.id, isActive: true }, select: { id: true } });
+    const supplier = await prisma.supplier.findFirst({ where: { id: String(req.params.supplierId), companyId: company.id, isActive: true }, select: { id: true } });
     if (!supplier) return res.status(404).json({ error: "Supplier not found." });
     const site = await prisma.$transaction(async (tx) => {
       if (parsed.data.isPrimary) await tx.supplierSite.updateMany({ where: { supplierId: supplier.id, isPrimary: true }, data: { isPrimary: false } });
@@ -939,6 +1050,297 @@ app.post("/api/suppliers/:supplierId/sites", async (req, res) => {
     }
     res.status(400).json({ error: errorMessage(error) });
   }
+});
+
+app.get("/api/settings/company", requirePermission("Settings", "view"), async (req, res) => {
+  try {
+    const company = await getCurrentCompany(req);
+    if (!company) return res.status(404).json({ error: "Company not found." });
+    const settings = await prisma.companySettings.upsert({ where: { companyId: company.id }, create: { companyId: company.id }, update: {}, select: { pan: true, financialYearStartMonth: true, dateFormat: true, timeFormat: true, timezone: true } });
+    res.json({ name: company.name, legalName: company.legalName ?? "", gstin: company.gstin ?? "", email: company.email ?? "", phone: company.phone ?? "", address: company.address ?? "", stateCode: company.stateCode ?? "", currencyCode: company.currencyCode.trim(), ...settings, pan: settings.pan ?? "" });
+  } catch (error) { res.status(503).json({ error: errorMessage(error) }); }
+});
+
+app.put("/api/settings/company", requirePermission("Settings", "edit"), requireSettingsAdmin, async (req, res) => {
+  const parsed = companySettingsInput.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Review the company details and correct any invalid values." });
+  try {
+    const auth = req.smartbizAuth!;
+    await prisma.$transaction(async (tx) => {
+      await tx.company.update({ where: { id: auth.companyId }, data: { name: parsed.data.name, legalName: parsed.data.legalName || null, gstin: parsed.data.gstin || null, email: parsed.data.email || null, phone: parsed.data.phone || null, address: parsed.data.address || null, stateCode: parsed.data.stateCode || null, currencyCode: parsed.data.currencyCode } });
+      await tx.companySettings.upsert({ where: { companyId: auth.companyId }, create: { companyId: auth.companyId, pan: parsed.data.pan || null, financialYearStartMonth: parsed.data.financialYearStartMonth, dateFormat: parsed.data.dateFormat, timeFormat: parsed.data.timeFormat, timezone: parsed.data.timezone }, update: { pan: parsed.data.pan || null, financialYearStartMonth: parsed.data.financialYearStartMonth, dateFormat: parsed.data.dateFormat, timeFormat: parsed.data.timeFormat, timezone: parsed.data.timezone, updatedAt: new Date() } });
+      await tx.auditLog.create({ data: { companyId: auth.companyId, actorUserId: auth.userId, action: "company.settings.updated", entityType: "Company", entityId: auth.companyId, details: { fields: Object.keys(parsed.data) } } });
+    });
+    res.json({ saved: true });
+  } catch (error) { res.status(400).json({ error: errorMessage(error) }); }
+});
+
+app.get("/api/admin/users", requirePermission("Settings", "view"), requireSettingsAdmin, async (req, res) => {
+  const parsed = userPageInput.safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ error: "Invalid user search or page." });
+  const { page, pageSize, search } = parsed.data;
+  try {
+    const where: Prisma.UserWhereInput = { companyId: req.smartbizAuth!.companyId, ...(search ? { OR: [{ fullName: { contains: search, mode: "insensitive" } }, { username: { contains: search, mode: "insensitive" } }, { email: { contains: search, mode: "insensitive" } }] } : {}) };
+    const [total, users] = await Promise.all([
+      prisma.user.count({ where }),
+      prisma.user.findMany({ where, orderBy: { fullName: "asc" }, skip: (page - 1) * pageSize, take: pageSize, select: { id: true, fullName: true, username: true, email: true, isActive: true, createdAt: true, updatedAt: true, lastLoginAt: true, roles: { include: { role: { select: { id: true, name: true } } } } } })
+    ]);
+    res.json({ users: users.map((user) => ({ ...user, roles: user.roles.map((entry) => entry.role) })), page, pageSize, total });
+  } catch (error) { res.status(503).json({ error: errorMessage(error) }); }
+});
+
+app.post("/api/admin/users", requirePermission("Settings", "create"), requireSettingsAdmin, async (req, res) => {
+  const parsed = userCreateInput.safeParse(req.body);
+  if (!parsed.success || !passwordPolicy(parsed.data?.password ?? "")) return res.status(400).json({ error: "Use valid account details and a password of at least 12 characters with three character types." });
+  const auth = req.smartbizAuth!;
+  try {
+    const roleIds = [...new Set(parsed.data.roleIds)];
+    const roles = await prisma.role.findMany({ where: { id: { in: roleIds }, companyId: auth.companyId, isActive: true } });
+    if (roles.length !== roleIds.length) return res.status(400).json({ error: "Select active roles belonging to this company." });
+    if (roles.some((role) => role.name === "Super Admin") && !auth.roleNames.includes("Super Admin")) return res.status(403).json({ error: "Only a Super Admin can assign the Super Admin role." });
+    const user = await prisma.$transaction(async (tx) => {
+      const created = await tx.user.create({ data: { companyId: auth.companyId, fullName: parsed.data.fullName, username: parsed.data.username.toLowerCase(), email: parsed.data.email.toLowerCase(), passwordHash: await hashPassword(parsed.data.password) } });
+      await tx.userRole.createMany({ data: roles.map((role) => ({ companyId: auth.companyId, userId: created.id, roleId: role.id })) });
+      await tx.auditLog.create({ data: { companyId: auth.companyId, actorUserId: auth.userId, action: "user.created", entityType: "User", entityId: created.id, details: { roles: roles.map((role) => role.name) } } });
+      return created;
+    });
+    res.status(201).json({ id: user.id, fullName: user.fullName, username: user.username, email: user.email, isActive: user.isActive });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return res.status(409).json({ error: "Username or email is already in use for this company." });
+    res.status(400).json({ error: errorMessage(error) });
+  }
+});
+
+app.put("/api/admin/users/:id", requirePermission("Settings", "edit"), requireSettingsAdmin, async (req, res) => {
+  const id = z.string().uuid().safeParse(req.params.id);
+  const parsed = userUpdateInput.safeParse(req.body);
+  if (!id.success || !parsed.success) return res.status(400).json({ error: "Review the user details and assigned roles." });
+  const auth = req.smartbizAuth!;
+  try {
+    const existing = await prisma.user.findFirst({ where: { id: id.data, companyId: auth.companyId }, include: { roles: { include: { role: true } } } });
+    if (!existing) return res.status(404).json({ error: "User not found." });
+    if (id.data === auth.userId && (!parsed.data.isActive || parsed.data.roleIds.length !== existing.roles.length || parsed.data.roleIds.some((roleId) => !existing.roles.some((entry) => entry.roleId === roleId)))) return res.status(403).json({ error: "You cannot deactivate your own account or change your own roles." });
+    if (existing.roles.some((entry) => entry.role.name === "Super Admin") && !auth.roleNames.includes("Super Admin")) return res.status(403).json({ error: "Only a Super Admin can modify this account." });
+    const roleIds = [...new Set(parsed.data.roleIds)];
+    const roles = await prisma.role.findMany({ where: { id: { in: roleIds }, companyId: auth.companyId, isActive: true } });
+    if (roles.length !== roleIds.length) return res.status(400).json({ error: "Select active roles belonging to this company." });
+    if (roles.some((role) => role.name === "Super Admin") && !auth.roleNames.includes("Super Admin")) return res.status(403).json({ error: "Only a Super Admin can assign the Super Admin role." });
+    const wasAdmin = existing.roles.some((entry) => ["Company Admin", "Super Admin"].includes(entry.role.name));
+    const remainsAdmin = roles.some((role) => ["Company Admin", "Super Admin"].includes(role.name)) && parsed.data.isActive;
+    if (wasAdmin && !remainsAdmin) {
+      const otherAdmins = await prisma.user.count({ where: { companyId: auth.companyId, isActive: true, id: { not: existing.id }, roles: { some: { role: { isActive: true, name: { in: ["Company Admin", "Super Admin"] } } } } } });
+      if (otherAdmins === 0) return res.status(409).json({ error: "The last active Company Admin cannot be removed or deactivated." });
+    }
+    const updated = await prisma.$transaction(async (tx) => {
+      const result = await tx.user.update({ where: { id: existing.id }, data: { fullName: parsed.data.fullName, username: parsed.data.username.toLowerCase(), email: parsed.data.email.toLowerCase(), isActive: parsed.data.isActive, updatedAt: new Date() } });
+      await tx.userRole.deleteMany({ where: { companyId: auth.companyId, userId: result.id } });
+      await tx.userRole.createMany({ data: roles.map((role) => ({ companyId: auth.companyId, userId: result.id, roleId: role.id })) });
+      if (!result.isActive) await tx.authSession.updateMany({ where: { companyId: auth.companyId, userId: result.id, revokedAt: null }, data: { revokedAt: new Date() } });
+      await tx.auditLog.create({ data: { companyId: auth.companyId, actorUserId: auth.userId, action: "user.updated", entityType: "User", entityId: result.id, details: { isActive: result.isActive, roles: roles.map((role) => role.name) } } });
+      return result;
+    });
+    res.json({ id: updated.id, fullName: updated.fullName, username: updated.username, email: updated.email, isActive: updated.isActive });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return res.status(409).json({ error: "Username or email is already in use for this company." });
+    res.status(400).json({ error: errorMessage(error) });
+  }
+});
+
+app.post("/api/auth/change-password", requireAuth, async (req, res) => {
+  const schema = z.object({ currentPassword: z.string().min(1).max(200), newPassword: z.string().min(12).max(200) });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success || !passwordPolicy(parsed.data?.newPassword ?? "")) return res.status(400).json({ error: "Use a new password of at least 12 characters with three character types." });
+  const auth = req.smartbizAuth!;
+  const user = await prisma.user.findFirst({ where: { id: auth.userId, companyId: auth.companyId } });
+  if (!user || !(await verifyPassword(parsed.data.currentPassword, user.passwordHash))) return res.status(400).json({ error: "Current password is incorrect." });
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({ where: { id: user.id }, data: { passwordHash: await hashPassword(parsed.data.newPassword), updatedAt: new Date() } });
+    await tx.authSession.updateMany({ where: { companyId: auth.companyId, userId: auth.userId, id: { not: auth.sessionId }, revokedAt: null }, data: { revokedAt: new Date() } });
+    await tx.auditLog.create({ data: { companyId: auth.companyId, actorUserId: auth.userId, action: "user.password_changed", entityType: "User", entityId: user.id } });
+  });
+  res.json({ changed: true });
+});
+
+app.post("/api/admin/users/:id/reset-password", requirePermission("Settings", "edit"), requireSettingsAdmin, async (req, res) => {
+  const id = z.string().uuid().safeParse(req.params.id);
+  const parsed = z.object({ newPassword: z.string().min(12).max(200) }).safeParse(req.body);
+  if (!id.success || !parsed.success || !passwordPolicy(parsed.data?.newPassword ?? "")) return res.status(400).json({ error: "Use a password of at least 12 characters with three character types." });
+  const auth = req.smartbizAuth!;
+  if (id.data === auth.userId) return res.status(400).json({ error: "Use Change password for your own account." });
+  const target = await prisma.user.findFirst({ where: { id: id.data, companyId: auth.companyId } });
+  if (!target) return res.status(404).json({ error: "User not found." });
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({ where: { id: target.id }, data: { passwordHash: await hashPassword(parsed.data.newPassword), updatedAt: new Date() } });
+    await tx.authSession.updateMany({ where: { companyId: auth.companyId, userId: target.id, revokedAt: null }, data: { revokedAt: new Date() } });
+    await tx.auditLog.create({ data: { companyId: auth.companyId, actorUserId: auth.userId, action: "user.password_reset", entityType: "User", entityId: target.id } });
+  });
+  res.json({ reset: true, sessionsRevoked: true });
+});
+
+app.get("/api/admin/roles", requirePermission("Settings", "view"), requireSettingsAdmin, async (req, res) => {
+  try {
+    const companyId = req.smartbizAuth!.companyId;
+    const [roles, permissions] = await Promise.all([
+      prisma.role.findMany({ where: { companyId }, orderBy: [{ isSystem: "desc" }, { name: "asc" }], include: { permissions: { include: { permission: true } }, _count: { select: { users: true } } } }),
+      prisma.permission.findMany({ where: { companyId }, orderBy: [{ module: "asc" }, { action: "asc" }] })
+    ]);
+    res.json({ roles: roles.map((role) => ({ id: role.id, name: role.name, description: role.description, isSystem: role.isSystem, isActive: role.isActive, userCount: role._count.users, permissionIds: role.permissions.map((entry) => entry.permissionId) })), permissions });
+  } catch (error) { res.status(503).json({ error: errorMessage(error) }); }
+});
+
+app.post("/api/admin/roles", requirePermission("Settings", "create"), requireSettingsAdmin, async (req, res) => {
+  const parsed = customRoleInput.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Enter a role name and valid permissions." });
+  const auth = req.smartbizAuth!;
+  try {
+    const ids = [...new Set(parsed.data.permissionIds)];
+    const valid = await prisma.permission.count({ where: { companyId: auth.companyId, id: { in: ids } } });
+    if (valid !== ids.length) return res.status(400).json({ error: "Permissions must belong to this company." });
+    const role = await prisma.$transaction(async (tx) => {
+      const created = await tx.role.create({ data: { companyId: auth.companyId, name: parsed.data.name, description: parsed.data.description || null, isSystem: false } });
+      if (ids.length) await tx.rolePermission.createMany({ data: ids.map((permissionId) => ({ companyId: auth.companyId, roleId: created.id, permissionId })) });
+      await tx.auditLog.create({ data: { companyId: auth.companyId, actorUserId: auth.userId, action: "role.created", entityType: "Role", entityId: created.id, details: { name: created.name, permissionCount: ids.length } } });
+      return created;
+    });
+    res.status(201).json({ id: role.id, name: role.name });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return res.status(409).json({ error: "A role with this name already exists." });
+    res.status(400).json({ error: errorMessage(error) });
+  }
+});
+
+app.put("/api/admin/roles/:id", requirePermission("Settings", "edit"), requireSettingsAdmin, async (req, res) => {
+  const id = z.string().uuid().safeParse(req.params.id);
+  const parsed = customRoleInput.safeParse(req.body);
+  if (!id.success || !parsed.success) return res.status(400).json({ error: "Enter a role name and valid permissions." });
+  const auth = req.smartbizAuth!;
+  try {
+    const role = await prisma.role.findFirst({ where: { id: id.data, companyId: auth.companyId } });
+    if (!role) return res.status(404).json({ error: "Role not found." });
+    if (role.isSystem) return res.status(403).json({ error: "Built-in roles are protected from editing." });
+    const ids = [...new Set(parsed.data.permissionIds)];
+    const valid = await prisma.permission.count({ where: { companyId: auth.companyId, id: { in: ids } } });
+    if (valid !== ids.length) return res.status(400).json({ error: "Permissions must belong to this company." });
+    await prisma.$transaction(async (tx) => {
+      await tx.role.update({ where: { id: role.id }, data: { name: parsed.data.name, description: parsed.data.description || null, updatedAt: new Date() } });
+      await tx.rolePermission.deleteMany({ where: { companyId: auth.companyId, roleId: role.id } });
+      if (ids.length) await tx.rolePermission.createMany({ data: ids.map((permissionId) => ({ companyId: auth.companyId, roleId: role.id, permissionId })) });
+      await tx.auditLog.create({ data: { companyId: auth.companyId, actorUserId: auth.userId, action: "role.updated", entityType: "Role", entityId: role.id, details: { name: parsed.data.name, permissionCount: ids.length } } });
+    });
+    res.json({ saved: true });
+  } catch (error) { res.status(400).json({ error: errorMessage(error) }); }
+});
+
+app.delete("/api/admin/roles/:id", requirePermission("Settings", "delete"), requireSettingsAdmin, async (req, res) => {
+  const id = z.string().uuid().safeParse(req.params.id);
+  if (!id.success) return res.status(400).json({ error: "Invalid role id." });
+  const auth = req.smartbizAuth!;
+  const role = await prisma.role.findFirst({ where: { id: id.data, companyId: auth.companyId }, include: { _count: { select: { users: true } } } });
+  if (!role) return res.status(404).json({ error: "Role not found." });
+  if (role.isSystem) return res.status(403).json({ error: "Built-in roles cannot be deleted." });
+  if (role._count.users > 0) return res.status(409).json({ error: "Remove this role from users before deleting it." });
+  await prisma.$transaction(async (tx) => { await tx.role.delete({ where: { id: role.id } }); await tx.auditLog.create({ data: { companyId: auth.companyId, actorUserId: auth.userId, action: "role.deleted", entityType: "Role", entityId: role.id, details: { name: role.name } } }); });
+  res.status(204).end();
+});
+
+const appSettingDefaults = {
+  inventory: { allowNegativeStock: false, defaultWarehouseId: "", valuationMethod: "weighted_average" },
+  purchase: { approvalRequired: false, documentPrefix: "PO-", nextNumber: 1, defaultPaymentTerms: "Net 30" },
+  sales: { approvalRequired: false, orderPrefix: "SO-", invoicePrefix: "INV-", nextNumber: 1 },
+  production: { approvalRequired: false, orderPrefix: "PRD-", nextNumber: 1, issuePolicy: "manual" },
+  general: { mandatoryFields: [] as string[] }
+};
+app.get("/api/settings/application", requirePermission("Settings", "view"), async (req, res) => {
+  const companyId = req.smartbizAuth!.companyId;
+  try {
+    const rows = await prisma.applicationSetting.findMany({ where: { companyId } });
+    const settings = structuredClone(appSettingDefaults) as Record<string, Record<string, unknown>>;
+    for (const row of rows) if (settings[row.category]) settings[row.category][row.key] = row.value;
+    res.json(settings);
+  } catch (error) { res.status(503).json({ error: errorMessage(error) }); }
+});
+
+app.put("/api/settings/application", requirePermission("Settings", "edit"), requireSettingsAdmin, async (req, res) => {
+  const parsed = applicationSettingsInput.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Review the application settings and correct any invalid values." });
+  const auth = req.smartbizAuth!;
+  if (parsed.data.inventory.defaultWarehouseId) {
+    const warehouse = await prisma.warehouse.findFirst({ where: { id: parsed.data.inventory.defaultWarehouseId, companyId: auth.companyId } });
+    if (!warehouse) return res.status(400).json({ error: "Default warehouse must belong to this company." });
+  }
+  try {
+    await prisma.$transaction(async (tx) => {
+      for (const [category, values] of Object.entries(parsed.data)) for (const [key, value] of Object.entries(values)) {
+        await tx.applicationSetting.upsert({ where: { companyId_category_key: { companyId: auth.companyId, category, key } }, create: { companyId: auth.companyId, category, key, value: value as Prisma.InputJsonValue }, update: { value: value as Prisma.InputJsonValue, updatedAt: new Date() } });
+      }
+      await tx.auditLog.create({ data: { companyId: auth.companyId, actorUserId: auth.userId, action: "application.settings.updated", entityType: "ApplicationSetting", details: { categories: Object.keys(parsed.data) } } });
+    });
+    res.json({ saved: true });
+  } catch (error) { res.status(400).json({ error: errorMessage(error) }); }
+});
+
+app.get("/api/settings/notifications", requirePermission("Settings", "view"), async (req, res) => {
+  try {
+    const rows = await prisma.notificationPreference.findMany({ where: { companyId: req.smartbizAuth!.companyId, userId: req.smartbizAuth!.userId }, orderBy: { key: "asc" } });
+    const known = ["lowStock", "purchase", "production", "sales", "approval"];
+    res.json(known.map((key) => rows.find((row) => row.key === key) ?? { key, inAppEnabled: true, emailEnabled: false }));
+  } catch (error) { res.status(503).json({ error: errorMessage(error) }); }
+});
+
+app.put("/api/settings/notifications", requirePermission("Settings", "edit"), async (req, res) => {
+  const parsed = preferencesInput.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Invalid notification preferences." });
+  const auth = req.smartbizAuth!;
+  try {
+    await prisma.$transaction(async (tx) => {
+      for (const pref of parsed.data) await tx.notificationPreference.upsert({ where: { userId_key: { userId: auth.userId, key: pref.key } }, create: { ...pref, companyId: auth.companyId, userId: auth.userId }, update: { inAppEnabled: pref.inAppEnabled, emailEnabled: pref.emailEnabled, updatedAt: new Date() } });
+      await tx.auditLog.create({ data: { companyId: auth.companyId, actorUserId: auth.userId, action: "notification.preferences.updated", entityType: "NotificationPreference", entityId: auth.userId } });
+    });
+    res.json({ saved: true });
+  } catch (error) { res.status(400).json({ error: errorMessage(error) }); }
+});
+
+app.get("/api/settings/audit", requirePermission("Settings", "view"), requireSettingsAdmin, async (req, res) => {
+  const auth = req.smartbizAuth!;
+  try {
+    const [auditLogs, loginHistory] = await Promise.all([
+      prisma.auditLog.findMany({ where: { companyId: auth.companyId }, orderBy: { createdAt: "desc" }, take: 100, include: { actor: { select: { fullName: true, username: true } } } }),
+      prisma.loginHistory.findMany({ where: { companyId: auth.companyId }, orderBy: { occurredAt: "desc" }, take: 100, include: { user: { select: { fullName: true, username: true } } } })
+    ]);
+    res.json({ auditLogs, loginHistory });
+  } catch (error) { res.status(503).json({ error: errorMessage(error) }); }
+});
+
+app.get("/api/settings/backups", requirePermission("BackupRecovery", "view"), requireSettingsAdmin, async (req, res) => {
+  try {
+    const companyId = req.smartbizAuth!.companyId;
+    const [settings, runs] = await Promise.all([prisma.backupSettings.upsert({ where: { companyId }, create: { companyId }, update: {} }), prisma.backupRun.findMany({ where: { companyId }, orderBy: { startedAt: "desc" }, take: 50 })]);
+    res.json({ settings, runs, runnerAvailable: false });
+  } catch (error) { res.status(503).json({ error: errorMessage(error) }); }
+});
+
+app.put("/api/settings/backups", requirePermission("BackupRecovery", "edit"), requireSettingsAdmin, async (req, res) => {
+  const parsed = z.object({ enabled: z.boolean(), frequency: z.enum(["daily", "weekly", "monthly"]), retentionDays: z.number().int().min(1).max(3650), provider: z.enum(["local", "google_drive"]), googleDriveConfigured: z.boolean() }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Invalid backup preferences." });
+  const auth = req.smartbizAuth!;
+  try {
+    const settings = await prisma.backupSettings.upsert({ where: { companyId: auth.companyId }, create: { companyId: auth.companyId, ...parsed.data }, update: { ...parsed.data, updatedAt: new Date() } });
+    await audit(auth, "backup.settings.updated", "BackupSettings", auth.companyId, { enabled: settings.enabled, frequency: settings.frequency, provider: settings.provider, retentionDays: settings.retentionDays });
+    res.json(settings);
+  } catch (error) { res.status(400).json({ error: errorMessage(error) }); }
+});
+
+app.post("/api/settings/backups/run", requirePermission("BackupRecovery", "create"), requireSettingsAdmin, async (req, res) => {
+  const run = await prisma.backupRun.create({ data: { companyId: req.smartbizAuth!.companyId, status: "not_implemented", provider: "local", completedAt: new Date(), message: "Backup execution is not configured in this deployment." } });
+  await audit(req.smartbizAuth!, "backup.run.requested", "BackupRun", run.id, { status: run.status });
+  res.status(501).json({ error: "Backup execution is not configured. No backup was created.", run });
+});
+
+app.get("/api/settings/system", requirePermission("Settings", "view"), async (req, res) => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    res.json({ version: process.env.npm_package_version ?? "0.1.0", database: "Connected", api: "Healthy", deploymentMode: process.env.DEPLOYMENT_MODE === "cloud" ? "Cloud" : "Local", companyId: req.smartbizAuth!.companyId });
+  } catch { res.json({ version: process.env.npm_package_version ?? "0.1.0", database: "Unavailable", api: "Healthy", deploymentMode: process.env.DEPLOYMENT_MODE === "cloud" ? "Cloud" : "Local" }); }
 });
 
 const port = Number(process.env.PORT ?? 4000);

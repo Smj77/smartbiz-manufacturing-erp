@@ -1,31 +1,37 @@
-import { FormEvent, useEffect, useState } from "react";
+﻿import { FormEvent, useEffect, useState } from "react";
 import {
-  Alert, AppBar, Box, Button, Card, CardContent, Checkbox, Chip, Divider, Drawer,
-  FormControlLabel, IconButton, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Stack,
-  Tab, Tabs, Table, TableBody, TableCell, TableHead, TableRow, TextField, Toolbar,
-  Typography, useMediaQuery
+  Alert, Box, Button, Card, CardContent, Checkbox, Chip, FormControlLabel,
+  IconButton, MenuItem, Stack, Tab, Tabs, Table, TableBody, TableCell, TableHead,
+  TableRow, TextField, Typography, Tooltip
 } from "@mui/material";
 import DashboardRoundedIcon from "@mui/icons-material/DashboardRounded";
 import Inventory2OutlinedIcon from "@mui/icons-material/Inventory2Outlined";
 import FactoryOutlinedIcon from "@mui/icons-material/FactoryOutlined";
 import ShoppingCartOutlinedIcon from "@mui/icons-material/ShoppingCartOutlined";
 import ReceiptLongOutlinedIcon from "@mui/icons-material/ReceiptLongOutlined";
-import MenuIcon from "@mui/icons-material/Menu";
 import AddIcon from "@mui/icons-material/Add";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import StorefrontOutlinedIcon from "@mui/icons-material/StorefrontOutlined";
 import GroupsOutlinedIcon from "@mui/icons-material/GroupsOutlined";
+import RefreshIcon from "@mui/icons-material/Refresh";
+import PaymentsOutlinedIcon from "@mui/icons-material/PaymentsOutlined";
+import WarningAmberOutlinedIcon from "@mui/icons-material/WarningAmberOutlined";
+import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
+import { MetricCard, PageHeader } from "./components/Ui";
+import { AppShell, type AppNavItem } from "./components/AppShell";
+import { SettingsPage } from "./components/SettingsPage";
 
-const nav = [
-  ["Dashboard", <DashboardRoundedIcon />],
-  ["Items", <Inventory2OutlinedIcon />],
-  ["Suppliers", <StorefrontOutlinedIcon />],
-  ["Customers", <GroupsOutlinedIcon />],
-  ["Purchases", <ShoppingCartOutlinedIcon />],
-  ["Production", <FactoryOutlinedIcon />],
-  ["Sales", <ReceiptLongOutlinedIcon />]
-] as const;
+const nav: AppNavItem[] = [
+  { label: "Dashboard", icon: <DashboardRoundedIcon /> },
+  { label: "Items", icon: <Inventory2OutlinedIcon /> },
+  { label: "Suppliers", icon: <StorefrontOutlinedIcon /> },
+  { label: "Customers", icon: <GroupsOutlinedIcon /> },
+  { label: "Purchases", icon: <ShoppingCartOutlinedIcon /> },
+  { label: "Production", icon: <FactoryOutlinedIcon /> },
+  { label: "Sales", icon: <ReceiptLongOutlinedIcon /> }
+  ,{ label: "Settings", icon: <SettingsOutlinedIcon /> }
+];
 
 type Item = { id: string; code: string; name: string; type: string; unit: string; stock: number; minimumStock: number };
 type UnitOption = { code: string; name: string };
@@ -80,15 +86,30 @@ function SupplierSiteFields({ site, onChange, partyType = "supplier" }: { site: 
   </Box>;
 }
 
-function Metric({ label, value, note }: { label: string; value: string; note: string }) {
-  return <Card variant="outlined"><CardContent><Typography color="text.secondary" variant="body2">{label}</Typography><Typography variant="h5" fontWeight={700} sx={{ my: 1 }}>{value}</Typography><Typography color="text.secondary" variant="caption">{note}</Typography></CardContent></Card>;
-}
-
 export default function App() {
   const [page, setPage] = useState("Dashboard");
-  const [mobileOpen, setMobileOpen] = useState(false);
-  const mobile = useMediaQuery("(max-width:800px)");
-
+  const [session, setSession] = useState<{ user: { fullName: string; companyName: string } } | null>(null);
+  const [sessionReady, setSessionReady] = useState(false);
+  const [loginIdentifier, setLoginIdentifier] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [loginError, setLoginError] = useState("");
+  const [loginBusy, setLoginBusy] = useState(false);
+  useEffect(() => { fetch("/api/auth/me").then((r) => r.ok ? r.json() : null).then((data) => setSession(data)).catch(() => setSession(null)).finally(() => setSessionReady(true)); }, []);
+  const signIn = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); setLoginBusy(true); setLoginError("");
+    try {
+      const response = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ identifier: loginIdentifier, password: loginPassword }) });
+      const body = await response.text();
+      let data: { error?: string; user?: { fullName: string; companyName: string } } = {};
+      try { data = body ? JSON.parse(body) : {}; } catch { /* handled with a safe message below */ }
+      if (!response.ok) throw new Error(data.error ?? (response.status >= 500 ? "SmartBiz could not reach the database. Please try again shortly." : "Sign in failed. Check your details and try again."));
+      if (!data.user) throw new Error("SmartBiz returned an incomplete sign-in response. Please retry.");
+      setSession(data as { user: { fullName: string; companyName: string } }); setLoginPassword("");
+    } catch (error) {
+      setLoginError(error instanceof TypeError ? "Could not connect to SmartBiz. Check that the backend is running and retry." : error instanceof Error ? error.message : "Sign in failed.");
+    } finally { setLoginBusy(false); }
+  };
+  const signOut = async () => { await fetch("/api/auth/logout", { method: "POST" }).catch(() => undefined); setSession(null); setPage("Dashboard"); };
   const [items, setItems] = useState<Item[]>([]);
   const [units, setUnits] = useState<UnitOption[]>([]);
   const [itemsError, setItemsError] = useState("");
@@ -227,19 +248,20 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (!session) return;
     if (page === "Dashboard") void loadDashboard();
     if (page === "Items") void loadItems();
     if (page === "Suppliers") void loadSuppliers();
     if (page === "Customers") void loadCustomers();
     if (page === "Purchases") void loadPurchases();
     if (page === "Sales") void loadSales();
-  }, [page]);
+  }, [page, session]);
 
   useEffect(() => {
-    if (page !== "Dashboard") return;
+    if (!session || page !== "Dashboard") return;
     const timer = window.setInterval(() => void loadDashboard(), 30000);
     return () => window.clearInterval(timer);
-  }, [page]);
+  }, [page, session]);
 
   const saveItem = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -499,59 +521,58 @@ export default function App() {
     }
   };
 
-  const sidebar = <Box sx={{ width: 240, pt: 2 }}>
-    <Box sx={{ px: 2.5, pb: 2 }}><Typography variant="h6" fontWeight={800} color="primary">SmartBiz</Typography><Typography variant="caption" color="text.secondary">Manufacturing ERP</Typography></Box>
-    <Divider />
-    <List>{nav.map(([label, icon]) => <ListItemButton key={label} selected={page === label || (["New Purchase Order", "Edit Purchase Order", "View Purchase Order"].includes(page) && label === "Purchases") || (["New Sales Order", "Edit Sales Order", "View Sales Order"].includes(page) && label === "Sales") || (["New Supplier", "New Supplier Site"].includes(page) && label === "Suppliers") || (["New Customer", "New Customer Site"].includes(page) && label === "Customers")} onClick={() => { setPage(label); setMobileOpen(false); }}><ListItemIcon>{icon}</ListItemIcon><ListItemText primary={label} /></ListItemButton>)}</List>
-  </Box>;
+  const openActivity = (kind: string, id: string) => {
+    if (kind === "Purchase order") void editPurchaseOrder(id);
+    else if (kind === "Sales order") void openSalesOrder(id);
+    else setPage("Production");
+  };
 
   const heading = page === "New Purchase Order" ? "Create purchase order" : page === "Edit Purchase Order" ? "Edit purchase order" : page === "View Purchase Order" ? "Purchase order" : page === "New Sales Order" ? "Create sales order" : page === "Edit Sales Order" ? "Edit sales order" : page === "View Sales Order" ? "Sales order" : page === "New Supplier" ? "Create supplier" : page === "New Supplier Site" ? "Add supplier site" : page === "New Customer" ? "Create customer" : page === "New Customer Site" ? "Add customer site" : page;
   const headingDescription = ["New Purchase Order", "Edit Purchase Order"].includes(page) ? "Choose a supplier, edit line items, and save the order to your database." : page === "View Purchase Order" ? "Review the saved purchase order and its line items." : ["New Sales Order", "Edit Sales Order"].includes(page) ? "Choose a customer, add line items, and save the order to your database." : page === "View Sales Order" ? "Review the saved sales order and its line items." : ["New Supplier", "New Supplier Site"].includes(page) ? "Store supplier contacts and purchasing or payment locations." : ["New Customer", "New Customer Site"].includes(page) ? "Store customer contacts and sales, delivery, or billing locations." : "A simple view of your manufacturing business.";
 
-  return <Box sx={{ display: "flex", minHeight: "100vh" }}>
-    <AppBar position="fixed" color="inherit" elevation={0} sx={{ borderBottom: "1px solid #E5E9F0", zIndex: 1201 }}>
-      <Toolbar>
-        {mobile && <IconButton edge="start" onClick={() => setMobileOpen(true)} sx={{ mr: 1 }}><MenuIcon /></IconButton>}
-        <Typography fontWeight={700} sx={{ flexGrow: 1 }}>General Manufacturing</Typography>
-        <Chip size="small" label="Demo company" variant="outlined" />
-      </Toolbar>
-    </AppBar>
-    {!mobile && <Drawer variant="permanent" sx={{ width: 240, flexShrink: 0, "& .MuiDrawer-paper": { width: 240, boxSizing: "border-box", top: 64, borderRight: "1px solid #E5E9F0" } }}>{sidebar}</Drawer>}
-    <Drawer variant="temporary" open={mobileOpen} onClose={() => setMobileOpen(false)}>{sidebar}</Drawer>
-    <Box component="main" sx={{ flexGrow: 1, p: { xs: 2, md: 3 }, mt: 8, minWidth: 0 }}>
-      <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ sm: "center" }} spacing={2} sx={{ mb: 3 }}>
-        <Box><Typography variant="h4" fontWeight={800}>{heading}</Typography><Typography color="text.secondary">{headingDescription}</Typography></Box>
+  const parentSection = page.includes("Purchase") ? "Purchasing" : page.includes("Sales") ? "Sales" : page.includes("Supplier") ? "Purchasing" : page.includes("Customer") ? "Sales" : page === "Dashboard" ? "Overview" : "Masters";
+  const dashboardActions = page === "Dashboard" ? <Tooltip title={dashboardLoading ? "Refreshing dashboard" : "Refresh dashboard"}><span><IconButton aria-label="Refresh dashboard" onClick={() => void loadDashboard()} disabled={dashboardLoading} sx={{ border: "1px solid", borderColor: "divider", backgroundColor: "background.paper" }}><RefreshIcon /></IconButton></span></Tooltip> : null;
+
+  if (!sessionReady) return <Box sx={{ minHeight: "100vh", display: "grid", placeItems: "center", color: "text.secondary" }}>Loading SmartBiz…</Box>;
+  if (!session) return <Box sx={{ minHeight: "100vh", display: "grid", placeItems: "center", p: 2, bgcolor: "background.default" }}><Card sx={{ width: "min(100%, 440px)" }}><CardContent component="form" onSubmit={signIn} sx={{ p: 4 }}><Typography variant="h4" fontWeight={800} mb={1}>SmartBiz</Typography><Typography color="text.secondary" mb={3}>Sign in to your manufacturing workspace.</Typography>{loginError && <Alert severity="error" sx={{ mb: 2 }}>{loginError}</Alert>}<Stack spacing={2}><TextField label="Email or username" value={loginIdentifier} onChange={(e) => setLoginIdentifier(e.target.value)} autoComplete="username" required /><TextField label="Password" type="password" value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} autoComplete="current-password" required /><Button variant="contained" type="submit" disabled={loginBusy}>{loginBusy ? "Signing in…" : "Sign in"}</Button></Stack></CardContent></Card></Box>;
+
+  return <AppShell page={page} navItems={nav} notifications={dashboardSummary?.recentActivity ?? []} onOpenActivity={openActivity} onNavigate={setPage} onLogout={() => void signOut()}>
+      <PageHeader title={heading} description={headingDescription} section={parentSection} actions={<>
         {page === "Purchases" && <Button variant="contained" startIcon={<AddIcon />} onClick={startPurchaseOrder}>Create Purchase Order</Button>}
         {page === "Sales" && <Button variant="contained" startIcon={<AddIcon />} onClick={startSalesOrder}>Create Sales Order</Button>}
         {page === "Items" && <Button variant="contained" startIcon={<AddIcon />} onClick={startItem}>Add Item</Button>}
         {page === "Suppliers" && <Button variant="contained" startIcon={<AddIcon />} onClick={startSupplier}>Add Supplier</Button>}
         {page === "Customers" && <Button variant="contained" startIcon={<AddIcon />} onClick={startCustomer}>Add Customer</Button>}
-        {page === "Dashboard" && <Button onClick={() => void loadDashboard()} disabled={dashboardLoading}>{dashboardLoading ? "Refreshing…" : "Refresh"}</Button>}
-        {!["Purchases", "Sales", "Items", "Suppliers", "Customers", "New Item", "New Purchase Order", "Edit Purchase Order", "View Purchase Order", "New Sales Order", "Edit Sales Order", "View Sales Order", "New Supplier", "New Supplier Site", "New Customer", "New Customer Site"].includes(page) && <Button variant="contained" startIcon={<AddIcon />} onClick={() => setPage("New Transaction")}>Quick Action</Button>}
+        {dashboardActions}
         {["New Purchase Order", "Edit Purchase Order", "View Purchase Order"].includes(page) && <Button startIcon={<ArrowBackIcon />} onClick={() => { setEditingOrderId(null); setPage("Purchases"); }}>Back to purchases</Button>}
         {["New Sales Order", "Edit Sales Order", "View Sales Order"].includes(page) && <Button startIcon={<ArrowBackIcon />} onClick={() => { setEditingSalesId(null); setPage("Sales"); }}>Back to sales</Button>}
         {["New Supplier", "New Supplier Site"].includes(page) && <Button startIcon={<ArrowBackIcon />} onClick={() => setPage("Suppliers")}>Back to suppliers</Button>}
         {["New Customer", "New Customer Site"].includes(page) && <Button startIcon={<ArrowBackIcon />} onClick={() => setPage("Customers")}>Back to customers</Button>}
-      </Stack>
+      </>} />
 
       {page === "Dashboard" && <>
-        {dashboardError && <Alert severity="error" sx={{ mb: 2 }}>{dashboardError}</Alert>}
-        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr 1fr", md: "repeat(4, 1fr)" }, gap: 2 }}>
-          <Metric label="Today's sales" value={dashboardSummary ? formatMoney(dashboardSummary.todaySales) : "—"} note="Ordered sales orders today" />
-          <Metric label="Today's purchases" value={dashboardSummary ? formatMoney(dashboardSummary.purchasesToday) : "—"} note="Ordered purchase orders today" />
-          <Metric label="Low stock items" value={dashboardSummary ? String(dashboardSummary.lowStockItems) : "—"} note="At or below minimum stock" />
-          <Metric label="Open production" value={dashboardSummary ? String(dashboardSummary.openProductionOrders) : "—"} note="Released or in progress" />
+        {dashboardError && <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => void loadDashboard()}>Retry</Button>}>{dashboardError}</Alert>}
+        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(2, minmax(0, 1fr))", lg: "repeat(4, minmax(0, 1fr))" }, gap: 2 }}>
+          <MetricCard label="Today's sales" value={dashboardSummary ? formatMoney(dashboardSummary.todaySales) : "--"} note="Ordered sales today | View sales" icon={<PaymentsOutlinedIcon />} onClick={() => setPage("Sales")} />
+          <MetricCard label="Today's purchases" value={dashboardSummary ? formatMoney(dashboardSummary.purchasesToday) : "--"} note="Ordered purchases today | View purchases" icon={<ShoppingCartOutlinedIcon />} onClick={() => setPage("Purchases")} />
+          <MetricCard label="Low stock items" value={dashboardSummary ? String(dashboardSummary.lowStockItems) : "--"} note="At or below minimum stock | View items" icon={<WarningAmberOutlinedIcon />} onClick={() => setPage("Items")} />
+          <MetricCard label="Open production" value={dashboardSummary ? String(dashboardSummary.openProductionOrders) : "--"} note="Released or in progress | View production" icon={<FactoryOutlinedIcon />} onClick={() => setPage("Production")} />
         </Box>
-        <Card variant="outlined" sx={{ mt: 3 }}><CardContent>
-          <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}><Typography variant="h6" fontWeight={700}>Recent activity</Typography>{dashboardSummary && <Typography variant="caption" color="text.secondary">Updated {new Date(dashboardSummary.asOf).toLocaleTimeString()}</Typography>}</Stack>
-          <Table size="small"><TableHead><TableRow>{["Type", "Number", "Customer / supplier", "Total", "Status", "Created"].map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>
-            {dashboardSummary?.recentActivity.map((activity) => <TableRow key={`${activity.kind}-${activity.id}`} hover><TableCell>{activity.kind}</TableCell><TableCell>{activity.number}</TableCell><TableCell>{activity.party || "—"}</TableCell><TableCell>{activity.kind === "Production order" ? "—" : formatMoney(activity.total)}</TableCell><TableCell><Chip size="small" label={activity.status.replace(/_/g, " ")} /></TableCell><TableCell>{new Date(activity.createdAt).toLocaleString()}</TableCell></TableRow>)}
-            {!dashboardLoading && dashboardSummary?.recentActivity.length === 0 && <TableRow><TableCell colSpan={6} align="center">No recent sales, purchase, or production activity.</TableCell></TableRow>}
-            {!dashboardSummary && dashboardLoading && <TableRow><TableCell colSpan={6} align="center">Loading dashboard data…</TableCell></TableRow>}
-          </TableBody></Table>
-        </CardContent></Card>
+        <Card variant="outlined" sx={{ mt: 3, overflow: "hidden" }}>
+          <CardContent sx={{ p: { xs: 1.5, sm: 2.5 }, "&:last-child": { pb: { xs: 1.5, sm: 2.5 } } }}>
+            <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ sm: "center" }} spacing={1.5} sx={{ mb: 2 }}>
+              <Box><Typography variant="h6">Recent activity</Typography><Typography variant="body2" color="text.secondary">The latest sales, purchasing, and production activity.</Typography></Box>
+              {dashboardSummary && <Chip size="small" variant="outlined" label={`Updated ${new Date(dashboardSummary.asOf).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`} sx={{ alignSelf: { xs: "flex-start", sm: "center" } }} />}
+            </Stack>
+            <Box sx={{ width: "100%", overflowX: "auto" }}><Table size="small" aria-label="Recent business activity" sx={{ minWidth: 720 }}><TableHead><TableRow>{["Type", "Number", "Customer / supplier", "Total", "Status", "Created"].map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>
+              {dashboardSummary?.recentActivity.map((activity) => <TableRow key={`${activity.kind}-${activity.id}`} hover role="link" tabIndex={0} aria-label={`Open ${activity.kind} ${activity.number}`} onClick={() => openActivity(activity.kind, activity.id)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openActivity(activity.kind, activity.id); } }} sx={{ cursor: "pointer", "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: -2 } }}><TableCell>{activity.kind}</TableCell><TableCell sx={{ color: "primary.dark", fontWeight: 650 }}>{activity.number}</TableCell><TableCell>{activity.party || "--"}</TableCell><TableCell>{activity.kind === "Production order" ? "--" : formatMoney(activity.total)}</TableCell><TableCell><Chip size="small" variant="outlined" color={activity.status === "ORDERED" || activity.status === "IN_PROGRESS" ? "success" : "default"} label={activity.status.replace(/_/g, " ")} /></TableCell><TableCell>{new Date(activity.createdAt).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</TableCell></TableRow>)}
+              {!dashboardLoading && dashboardSummary?.recentActivity.length === 0 && <TableRow><TableCell colSpan={6} align="center" sx={{ py: 5 }}><Typography variant="body2" color="text.secondary">No recent activity yet. Saved orders will appear here.</Typography></TableCell></TableRow>}
+              {!dashboardSummary && dashboardLoading && <TableRow><TableCell colSpan={6} align="center" sx={{ py: 5 }}>Loading live dashboard data...</TableCell></TableRow>}
+            </TableBody></Table></Box>
+          </CardContent>
+        </Card>
       </>}
-
+      {page === "Settings" && <SettingsPage />}
       {page === "Items" && <Card variant="outlined"><CardContent>
         <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}><Typography variant="h6" fontWeight={700}>Item master</Typography><Chip label="Database" size="small" color="primary" variant="outlined" /></Stack>
         {itemsError && <Alert severity="error" sx={{ mb: 2 }}>{itemsError}</Alert>}
@@ -570,11 +591,11 @@ export default function App() {
             <TextField label="Item code" value={itemForm.code} onChange={(e) => setItemForm({ ...itemForm, code: e.target.value })} required inputProps={{ maxLength: 50 }} />
             <TextField label="Item name" value={itemForm.name} onChange={(e) => setItemForm({ ...itemForm, name: e.target.value })} required inputProps={{ maxLength: 160 }} />
             <TextField select label="Type" value={itemForm.type} onChange={(e) => setItemForm({ ...itemForm, type: e.target.value })}>{["Raw Material", "Finished Good", "Semi Finished", "Consumable"].map((type) => <MenuItem key={type} value={type}>{type}</MenuItem>)}</TextField>
-            <TextField select label="Unit" value={itemForm.unit} onChange={(e) => setItemForm({ ...itemForm, unit: e.target.value })} required disabled={units.length === 0}>{units.map((unit) => <MenuItem key={unit.code} value={unit.code}>{unit.code} — {unit.name}</MenuItem>)}</TextField>
+            <TextField select label="Unit" value={itemForm.unit} onChange={(e) => setItemForm({ ...itemForm, unit: e.target.value })} required disabled={units.length === 0}>{units.map((unit) => <MenuItem key={unit.code} value={unit.code}>{unit.code} - {unit.name}</MenuItem>)}</TextField>
             <TextField label="Opening stock" type="number" value={itemForm.stock} onChange={(e) => setItemForm({ ...itemForm, stock: e.target.value })} inputProps={{ min: 0, step: "0.001" }} />
             <TextField label="Minimum stock" type="number" value={itemForm.minimumStock} onChange={(e) => setItemForm({ ...itemForm, minimumStock: e.target.value })} inputProps={{ min: 0, step: "0.001" }} />
           </Box>
-          <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => setPage("Items")}>Cancel</Button><Button type="submit" variant="contained" disabled={itemSaving || units.length === 0}>{itemSaving ? "Saving…" : "Save item"}</Button></Stack>
+          <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => setPage("Items")}>Cancel</Button><Button type="submit" variant="contained" disabled={itemSaving || units.length === 0}>{itemSaving ? "Saving..." : "Save item"}</Button></Stack>
         </Box>
       </CardContent></Card>}
 
@@ -584,9 +605,9 @@ export default function App() {
         <Table size="small"><TableHead><TableRow>{["Supplier", "Contact", "GSTIN", "Sites", "Opening balance", "Actions"].map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>
           {supplierRecords.map((supplier) => <TableRow key={supplier.id} hover>
             <TableCell><Typography fontWeight={600}>{supplier.name}</Typography><Typography variant="caption" color="text.secondary">{supplier.email ?? ""}</Typography></TableCell>
-            <TableCell>{supplier.contactPerson ?? "—"}<br /><Typography variant="caption" color="text.secondary">{supplier.phone ?? ""}</Typography></TableCell>
-            <TableCell>{supplier.gstin ?? "—"}</TableCell>
-            <TableCell><Stack spacing={0.5}>{supplier.sites.map((site) => <Box key={site.id}><Chip size="small" variant={site.isPrimary ? "filled" : "outlined"} color={site.isPrimary ? "primary" : "default"} label={`${site.siteCode} · ${site.siteName}`} /><Typography variant="caption" display="block" color="text.secondary">{site.siteType} · {[site.city, site.state].filter(Boolean).join(", ") || "No location"}</Typography></Box>)}</Stack></TableCell>
+            <TableCell>{supplier.contactPerson ?? "--"}<br /><Typography variant="caption" color="text.secondary">{supplier.phone ?? ""}</Typography></TableCell>
+            <TableCell>{supplier.gstin ?? "--"}</TableCell>
+            <TableCell><Stack spacing={0.5}>{supplier.sites.map((site) => <Box key={site.id}><Chip size="small" variant={site.isPrimary ? "filled" : "outlined"} color={site.isPrimary ? "primary" : "default"} label={`${site.siteCode} - ${site.siteName}`} /><Typography variant="caption" display="block" color="text.secondary">{site.siteType} - {[site.city, site.state].filter(Boolean).join(", ") || "No location"}</Typography></Box>)}</Stack></TableCell>
             <TableCell>{formatMoney(supplier.openingBalance)}</TableCell>
             <TableCell><Button size="small" startIcon={<AddIcon />} onClick={() => startSupplierSite(supplier.id)}>Add site</Button></TableCell>
           </TableRow>)}
@@ -600,9 +621,9 @@ export default function App() {
         <Table size="small"><TableHead><TableRow>{["Customer", "Contact", "GSTIN", "Sites", "Opening balance", "Actions"].map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>
           {customerRecords.map((customer) => <TableRow key={customer.id} hover>
             <TableCell><Typography fontWeight={600}>{customer.name}</Typography><Typography variant="caption" color="text.secondary">{customer.email ?? ""}</Typography></TableCell>
-            <TableCell>{customer.contactPerson ?? "—"}<br /><Typography variant="caption" color="text.secondary">{customer.phone ?? ""}</Typography></TableCell>
-            <TableCell>{customer.gstin ?? "—"}</TableCell>
-            <TableCell><Stack spacing={0.5}>{customer.sites.map((site) => <Box key={site.id}><Chip size="small" variant={site.isPrimary ? "filled" : "outlined"} color={site.isPrimary ? "primary" : "default"} label={`${site.siteCode} · ${site.siteName}`} /><Typography variant="caption" display="block" color="text.secondary">{site.siteType} · {[site.city, site.state].filter(Boolean).join(", ") || "No location"}</Typography></Box>)}</Stack></TableCell>
+            <TableCell>{customer.contactPerson ?? "--"}<br /><Typography variant="caption" color="text.secondary">{customer.phone ?? ""}</Typography></TableCell>
+            <TableCell>{customer.gstin ?? "--"}</TableCell>
+            <TableCell><Stack spacing={0.5}>{customer.sites.map((site) => <Box key={site.id}><Chip size="small" variant={site.isPrimary ? "filled" : "outlined"} color={site.isPrimary ? "primary" : "default"} label={`${site.siteCode} - ${site.siteName}`} /><Typography variant="caption" display="block" color="text.secondary">{site.siteType} - {[site.city, site.state].filter(Boolean).join(", ") || "No location"}</Typography></Box>)}</Stack></TableCell>
             <TableCell>{formatMoney(customer.openingBalance)}</TableCell>
             <TableCell><Button size="small" startIcon={<AddIcon />} onClick={() => startCustomerSite(customer.id)}>Add site</Button></TableCell>
           </TableRow>)}
@@ -626,7 +647,7 @@ export default function App() {
           </Box>
           <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mt: 3, mb: 1 }}><Typography variant="subtitle1" fontWeight={700}>Customer sites</Typography><Button startIcon={<AddIcon />} onClick={() => setCustomerSites([...customerSites, blankCustomerSite()])}>Add site</Button></Stack>
           <Stack spacing={2}>{customerSites.map((site, index) => <Card variant="outlined" key={index}><CardContent sx={{ "&:last-child": { pb: 2 } }}><Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}><Typography fontWeight={600}>Site {index + 1}</Typography><IconButton aria-label="Remove site" disabled={customerSites.length === 1} onClick={() => setCustomerSites(customerSites.filter((_, i) => i !== index))}><DeleteOutlineIcon /></IconButton></Stack><SupplierSiteFields site={site} partyType="customer" onChange={(next) => setCustomerSites(customerSites.map((current, i) => i === index ? next : next.isPrimary ? { ...current, isPrimary: false } : current))} /></CardContent></Card>)}</Stack>
-          <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => setPage("Customers")}>Cancel</Button><Button type="submit" variant="contained" disabled={customerSaving}>{customerSaving ? "Saving…" : "Save customer and sites"}</Button></Stack>
+          <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => setPage("Customers")}>Cancel</Button><Button type="submit" variant="contained" disabled={customerSaving}>{customerSaving ? "Saving..." : "Save customer and sites"}</Button></Stack>
         </Box>
       </CardContent></Card>}
 
@@ -637,7 +658,7 @@ export default function App() {
         <Box component="form" onSubmit={saveCustomerSite}>
           <TextField select label="Customer" value={siteCustomerId} onChange={(event) => setSiteCustomerId(event.target.value)} required fullWidth sx={{ mb: 2 }}>{customerRecords.map((customer) => <MenuItem key={customer.id} value={customer.id}>{customer.name}</MenuItem>)}</TextField>
           <SupplierSiteFields site={customerSiteForm} partyType="customer" onChange={setCustomerSiteForm} />
-          <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => setPage("Customers")}>Cancel</Button><Button type="submit" variant="contained" disabled={customerSaving || customerRecords.length === 0}>{customerSaving ? "Saving…" : "Save customer site"}</Button></Stack>
+          <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => setPage("Customers")}>Cancel</Button><Button type="submit" variant="contained" disabled={customerSaving}>{customerSaving ? "Saving..." : "Save customer and sites"}</Button></Stack>
         </Box>
       </CardContent></Card>}
 
@@ -657,7 +678,7 @@ export default function App() {
           </Box>
           <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mt: 3, mb: 1 }}><Typography variant="subtitle1" fontWeight={700}>Supplier sites</Typography><Button startIcon={<AddIcon />} onClick={() => setSupplierSites([...supplierSites, blankSite()])}>Add site</Button></Stack>
           <Stack spacing={2}>{supplierSites.map((site, index) => <Card variant="outlined" key={index}><CardContent sx={{ "&:last-child": { pb: 2 } }}><Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}><Typography fontWeight={600}>Site {index + 1}</Typography><IconButton aria-label="Remove site" disabled={supplierSites.length === 1} onClick={() => setSupplierSites(supplierSites.filter((_, i) => i !== index))}><DeleteOutlineIcon /></IconButton></Stack><SupplierSiteFields site={site} onChange={(next) => setSupplierSites(supplierSites.map((current, i) => i === index ? next : next.isPrimary ? { ...current, isPrimary: false } : current))} /></CardContent></Card>)}</Stack>
-          <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => setPage("Suppliers")}>Cancel</Button><Button type="submit" variant="contained" disabled={supplierSaving}>{supplierSaving ? "Saving…" : "Save supplier and sites"}</Button></Stack>
+          <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => setPage("Suppliers")}>Cancel</Button><Button type="submit" variant="contained" disabled={supplierSaving}>{supplierSaving ? "Saving..." : "Save supplier and sites"}</Button></Stack>
         </Box>
       </CardContent></Card>}
 
@@ -668,7 +689,7 @@ export default function App() {
         <Box component="form" onSubmit={saveSupplierSite}>
           <TextField select label="Supplier" value={siteSupplierId} onChange={(e) => setSiteSupplierId(e.target.value)} required fullWidth sx={{ mb: 2 }}>{supplierRecords.map((supplier) => <MenuItem key={supplier.id} value={supplier.id}>{supplier.name}</MenuItem>)}</TextField>
           <SupplierSiteFields site={siteForm} onChange={setSiteForm} />
-          <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => setPage("Suppliers")}>Cancel</Button><Button type="submit" variant="contained" disabled={supplierSaving || supplierRecords.length === 0}>{supplierSaving ? "Saving…" : "Save supplier site"}</Button></Stack>
+          <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => setPage("Suppliers")}>Cancel</Button><Button type="submit" variant="contained" disabled={supplierSaving || supplierRecords.length === 0}>{supplierSaving ? "Saving..." : "Save supplier site"}</Button></Stack>
         </Box>
       </CardContent></Card>}
 
@@ -693,14 +714,14 @@ export default function App() {
             <TextField label="Expected delivery date" type="date" value={purchaseForm.expectedDate} onChange={(e) => setPurchaseForm({ ...purchaseForm, expectedDate: e.target.value })} disabled={page === "View Purchase Order"} InputLabelProps={{ shrink: true }} />
             <TextField select label="Supplier" value={purchaseForm.supplierId} onChange={(e) => setPurchaseForm({ ...purchaseForm, supplierId: e.target.value, supplierSiteId: suppliers.find((supplier) => supplier.id === e.target.value)?.sites?.find((site) => site.isPrimary)?.id ?? "" })} required disabled={page === "View Purchase Order"}><MenuItem value="new">Add a new supplier</MenuItem>{suppliers.map((supplier) => <MenuItem key={supplier.id} value={supplier.id}>{supplier.name}</MenuItem>)}</TextField>
             {purchaseForm.supplierId === "new" && <TextField label="New supplier name" value={purchaseForm.newSupplierName} onChange={(e) => setPurchaseForm({ ...purchaseForm, newSupplierName: e.target.value })} required disabled={page === "View Purchase Order"} inputProps={{ maxLength: 160 }} />}
-            {purchaseForm.supplierId !== "new" && <TextField select label="Supplier site" value={purchaseForm.supplierSiteId} onChange={(e) => setPurchaseForm({ ...purchaseForm, supplierSiteId: e.target.value })} disabled={page === "View Purchase Order"}><MenuItem value="">Select supplier site (optional)</MenuItem>{(suppliers.find((supplier) => supplier.id === purchaseForm.supplierId)?.sites ?? []).map((site) => <MenuItem key={site.id} value={site.id}>{site.siteCode} · {site.siteName}{site.isPrimary ? " (Primary)" : ""}</MenuItem>)}</TextField>}
+            {purchaseForm.supplierId !== "new" && <TextField select label="Supplier site" value={purchaseForm.supplierSiteId} onChange={(e) => setPurchaseForm({ ...purchaseForm, supplierSiteId: e.target.value })} disabled={page === "View Purchase Order"}><MenuItem value="">Select supplier site (optional)</MenuItem>{(suppliers.find((supplier) => supplier.id === purchaseForm.supplierId)?.sites ?? []).map((site) => <MenuItem key={site.id} value={site.id}>{site.siteCode} - {site.siteName}{site.isPrimary ? " (Primary)" : ""}</MenuItem>)}</TextField>}
             <TextField label="Buyer / requester" value={purchaseForm.buyerName} onChange={(e) => setPurchaseForm({ ...purchaseForm, buyerName: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 120 }} />
             <TextField label="Supplier reference" value={purchaseForm.vendorReference} onChange={(e) => setPurchaseForm({ ...purchaseForm, vendorReference: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 80 }} />
-            <TextField select label="Currency" value={purchaseForm.currencyCode} onChange={(e) => setPurchaseForm({ ...purchaseForm, currencyCode: e.target.value })} disabled={page === "View Purchase Order"}><MenuItem value="INR">INR · Indian Rupee</MenuItem><MenuItem value="USD">USD · US Dollar</MenuItem><MenuItem value="EUR">EUR · Euro</MenuItem><MenuItem value="GBP">GBP · British Pound</MenuItem></TextField>
+            <TextField select label="Currency" value={purchaseForm.currencyCode} onChange={(e) => setPurchaseForm({ ...purchaseForm, currencyCode: e.target.value })} disabled={page === "View Purchase Order"}><MenuItem value="INR">INR - Indian Rupee</MenuItem><MenuItem value="USD">USD - US Dollar</MenuItem><MenuItem value="EUR">EUR - Euro</MenuItem><MenuItem value="GBP">GBP - British Pound</MenuItem></TextField>
             <TextField label="Payment terms" value={purchaseForm.paymentTerms} onChange={(e) => setPurchaseForm({ ...purchaseForm, paymentTerms: e.target.value })} disabled={page === "View Purchase Order"} placeholder="Net 30" inputProps={{ maxLength: 80 }} />
             <TextField label="Delivery terms" value={purchaseForm.deliveryTerms} onChange={(e) => setPurchaseForm({ ...purchaseForm, deliveryTerms: e.target.value })} disabled={page === "View Purchase Order"} placeholder="Incoterms / agreed terms" inputProps={{ maxLength: 80 }} />
-            <TextField label="Shipping method" value={purchaseForm.shippingMethod} onChange={(e) => setPurchaseForm({ ...purchaseForm, shippingMethod: e.target.value })} disabled={page === "View Purchase Order"} placeholder="Road, courier, pickup…" inputProps={{ maxLength: 80 }} />
-            <TextField select label="Ship-to warehouse" value={purchaseForm.warehouseId} onChange={(e) => setPurchaseForm({ ...purchaseForm, warehouseId: e.target.value })} disabled={page === "View Purchase Order"}><MenuItem value="">Select warehouse (optional)</MenuItem>{purchaseWarehouses.map((warehouse) => <MenuItem key={warehouse.id} value={warehouse.id}>{warehouse.name}{warehouse.location ? ` · ${warehouse.location}` : ""}{warehouse.isDefault ? " (Default)" : ""}</MenuItem>)}</TextField>
+            <TextField label="Shipping method" value={purchaseForm.shippingMethod} onChange={(e) => setPurchaseForm({ ...purchaseForm, shippingMethod: e.target.value })} disabled={page === "View Purchase Order"} placeholder="Road, courier, pickup..." inputProps={{ maxLength: 80 }} />
+            <TextField select label="Ship-to warehouse" value={purchaseForm.warehouseId} onChange={(e) => setPurchaseForm({ ...purchaseForm, warehouseId: e.target.value })} disabled={page === "View Purchase Order"}><MenuItem value="">Select warehouse (optional)</MenuItem>{purchaseWarehouses.map((warehouse) => <MenuItem key={warehouse.id} value={warehouse.id}>{warehouse.name}{warehouse.location ? ` - ${warehouse.location}` : ""}{warehouse.isDefault ? " (Default)" : ""}</MenuItem>)}</TextField>
             <TextField select label="Status" value={purchaseForm.status} onChange={(e) => setPurchaseForm({ ...purchaseForm, status: e.target.value })} disabled={page === "View Purchase Order"}><MenuItem value="DRAFT">Draft</MenuItem><MenuItem value="ORDERED">Ordered</MenuItem></TextField>
             <TextField label="Notes / instructions" value={purchaseForm.notes} onChange={(e) => setPurchaseForm({ ...purchaseForm, notes: e.target.value })} multiline minRows={2} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 2000 }} sx={{ gridColumn: { md: "1 / -1" } }} />
           </Box>
@@ -713,7 +734,7 @@ export default function App() {
           {purchaseTab === 0 && <>
           <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}><Typography variant="subtitle1" fontWeight={700}>Order lines</Typography>{page !== "View Purchase Order" && <Button startIcon={<AddIcon />} disabled={purchaseItems.length === 0} onClick={() => setPurchaseLines([...purchaseLines, { itemId: purchaseItems[0]?.id ?? "", quantity: "1", rate: "0", taxPercent: "0", discountPercent: "0", expectedDate: purchaseForm.expectedDate }])}>Add line</Button>}</Stack>
           <Stack spacing={1.5}>{purchaseLines.map((line, index) => <Card variant="outlined" key={index}><CardContent sx={{ "&:last-child": { pb: 2 } }}><Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr 1fr", md: "repeat(3, 1fr)", xl: "2fr .8fr .8fr 1.1fr .9fr .9fr 1.2fr 1.2fr auto" }, gap: 1.5, alignItems: "center" }}>
-            <TextField select label="Item" value={line.itemId} onChange={(e) => setPurchaseLines(purchaseLines.map((current, i) => i === index ? { ...current, itemId: e.target.value } : current))} required disabled={page === "View Purchase Order"}>{purchaseItems.map((item) => <MenuItem key={item.id} value={item.id}>{item.code} · {item.name} ({item.unit})</MenuItem>)}</TextField>
+            <TextField select label="Item" value={line.itemId} onChange={(e) => setPurchaseLines(purchaseLines.map((current, i) => i === index ? { ...current, itemId: e.target.value } : current))} required disabled={page === "View Purchase Order"}>{purchaseItems.map((item) => <MenuItem key={item.id} value={item.id}>{item.code} - {item.name} ({item.unit})</MenuItem>)}</TextField>
             <TextField label="Quantity" type="number" value={line.quantity} onChange={(e) => setPurchaseLines(purchaseLines.map((current, i) => i === index ? { ...current, quantity: e.target.value } : current))} required disabled={page === "View Purchase Order"} inputProps={{ min: 0.001, step: "0.001" }} />
             <TextField label="Unit" value={purchaseItems.find((item) => item.id === line.itemId)?.unit ?? ""} disabled />
             <TextField label="Unit price" type="number" value={line.rate} onChange={(e) => setPurchaseLines(purchaseLines.map((current, i) => i === index ? { ...current, rate: e.target.value } : current))} required disabled={page === "View Purchase Order"} inputProps={{ min: 0, step: "0.0001" }} />
@@ -725,7 +746,7 @@ export default function App() {
           </Box></CardContent></Card>)}</Stack>
           <Stack spacing={0.5} alignItems="flex-end" sx={{ mt: 2 }}>
             <Typography variant="body2" color="text.secondary">Subtotal: {formatMoney(purchaseLines.reduce((total, line) => total + lineSubtotal(line), 0), purchaseForm.currencyCode)}</Typography>
-            <Typography variant="body2" color="text.secondary">Discounts: −{formatMoney(purchaseLines.reduce((total, line) => total + lineDiscount(line), 0), purchaseForm.currencyCode)}</Typography>
+            <Typography variant="body2" color="text.secondary">Discounts: -{formatMoney(purchaseLines.reduce((total, line) => total + lineDiscount(line), 0), purchaseForm.currencyCode)}</Typography>
             <Typography variant="body2" color="text.secondary">Tax: {formatMoney(purchaseLines.reduce((total, line) => total + lineTax(line), 0), purchaseForm.currencyCode)}</Typography>
             <Typography variant="h6" fontWeight={800}>Order total: {formatMoney(purchaseLines.reduce((total, line) => total + lineTotal(line), 0), purchaseForm.currencyCode)}</Typography>
           </Stack>
@@ -753,7 +774,7 @@ export default function App() {
               <TextField label="Postal code" value={purchaseForm.billToPostalCode} onChange={(e) => setPurchaseForm({ ...purchaseForm, billToPostalCode: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 12 }} />
             </Box>
           </Box>}
-          {page !== "View Purchase Order" && <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => { setEditingOrderId(null); setPage("Purchases"); }}>Cancel</Button><Button type="submit" variant="contained" disabled={purchaseSaving || purchaseItems.length === 0}>{purchaseSaving ? "Saving…" : editingOrderId ? "Update purchase order" : "Save purchase order"}</Button></Stack>}
+          {page !== "View Purchase Order" && <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => { setEditingOrderId(null); setPage("Purchases"); }}>Cancel</Button><Button type="submit" variant="contained" disabled={purchaseSaving || purchaseItems.length === 0}>{purchaseSaving ? "Saving..." : editingOrderId ? "Update purchase order" : "Save purchase order"}</Button></Stack>}
         </Box>
       </CardContent></Card>}
 
@@ -782,7 +803,7 @@ export default function App() {
           </Box>
           <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mt: 3, mb: 1 }}><Typography variant="subtitle1" fontWeight={700}>Order lines</Typography>{page !== "View Sales Order" && <Button startIcon={<AddIcon />} disabled={salesItems.length === 0} onClick={() => setSalesLines([...salesLines, { itemId: salesItems[0]?.id ?? "", quantity: "1", rate: String(salesItems[0]?.sellingPrice ?? 0), taxPercent: "0" }])}>Add line</Button>}</Stack>
           <Stack spacing={1.5}>{salesLines.map((line, index) => <Card variant="outlined" key={index}><CardContent><Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr 1fr", lg: "2fr 1fr 1.2fr 1fr 1.2fr auto" }, gap: 1.5, alignItems: "center" }}>
-            <TextField select label="Item" value={line.itemId} onChange={(event) => setSalesLines(salesLines.map((current, i) => i === index ? { ...current, itemId: event.target.value, rate: String(salesItems.find((item) => item.id === event.target.value)?.sellingPrice ?? current.rate) } : current))} required disabled={page === "View Sales Order"}>{salesItems.map((item) => <MenuItem key={item.id} value={item.id}>{item.code} · {item.name} ({item.unit})</MenuItem>)}</TextField>
+            <TextField select label="Item" value={line.itemId} onChange={(event) => setSalesLines(salesLines.map((current, i) => i === index ? { ...current, itemId: event.target.value, rate: String(salesItems.find((item) => item.id === event.target.value)?.sellingPrice ?? current.rate) } : current))} required disabled={page === "View Sales Order"}>{salesItems.map((item) => <MenuItem key={item.id} value={item.id}>{item.code} - {item.name} ({item.unit})</MenuItem>)}</TextField>
             <TextField label="Quantity" type="number" value={line.quantity} onChange={(event) => setSalesLines(salesLines.map((current, i) => i === index ? { ...current, quantity: event.target.value } : current))} required disabled={page === "View Sales Order"} inputProps={{ min: 0.001, step: "0.001" }} />
             <TextField label="Rate" type="number" value={line.rate} onChange={(event) => setSalesLines(salesLines.map((current, i) => i === index ? { ...current, rate: event.target.value } : current))} required disabled={page === "View Sales Order"} inputProps={{ min: 0, step: "0.0001" }} />
             <TextField label="Tax %" type="number" value={line.taxPercent} onChange={(event) => setSalesLines(salesLines.map((current, i) => i === index ? { ...current, taxPercent: event.target.value } : current))} disabled={page === "View Sales Order"} inputProps={{ min: 0, max: 100, step: "0.001" }} />
@@ -790,12 +811,11 @@ export default function App() {
             {page !== "View Sales Order" && <IconButton aria-label="Remove line" disabled={salesLines.length === 1} onClick={() => setSalesLines(salesLines.filter((_, i) => i !== index))}><DeleteOutlineIcon /></IconButton>}
           </Box></CardContent></Card>)}</Stack>
           <Stack direction="row" justifyContent="flex-end" sx={{ mt: 2 }}><Typography variant="h6" fontWeight={800}>Order total: {formatMoney(salesLines.reduce((total, line) => total + lineTotal(line), 0))}</Typography></Stack>
-          {page !== "View Sales Order" && <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => { setEditingSalesId(null); setPage("Sales"); }}>Cancel</Button><Button type="submit" variant="contained" disabled={salesSaving || salesItems.length === 0}>{salesSaving ? "Saving…" : editingSalesId ? "Update sales order" : "Save sales order"}</Button></Stack>}
+          {page !== "View Sales Order" && <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => { setEditingSalesId(null); setPage("Sales"); }}>Cancel</Button><Button type="submit" variant="contained" disabled={salesSaving || salesItems.length === 0}>{salesSaving ? "Saving..." : editingSalesId ? "Update sales order" : "Save sales order"}</Button></Stack>}
         </Box>
       </CardContent></Card>}
 
       {!['Dashboard', 'Items', 'New Item', 'Suppliers', 'New Supplier', 'New Supplier Site', 'Purchases', 'New Purchase Order', 'Edit Purchase Order', 'View Purchase Order', 'Sales', 'New Sales Order', 'Edit Sales Order', 'View Sales Order', 'Customers', 'New Customer', 'New Customer Site'].includes(page) && <Card variant="outlined"><CardContent><Typography variant="h6">{page} screen foundation</Typography><Typography color="text.secondary" sx={{ mt: 1 }}>This module is planned for the next development step. The navigation and responsive layout are ready.</Typography></CardContent></Card>}
-      <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 4 }}>SmartBiz ERP • Starter prototype • Demo figures only</Typography>
-    </Box>
-  </Box>;
+      <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 4 }}>SmartBiz ERP | Starter prototype | Demo figures only</Typography>
+  </AppShell>;
 }

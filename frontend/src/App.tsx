@@ -2,7 +2,7 @@ import { FormEvent, useEffect, useState } from "react";
 import {
   Alert, AppBar, Box, Button, Card, CardContent, Checkbox, Chip, Divider, Drawer,
   FormControlLabel, IconButton, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Stack,
-  Table, TableBody, TableCell, TableHead, TableRow, TextField, Toolbar,
+  Tab, Tabs, Table, TableBody, TableCell, TableHead, TableRow, TextField, Toolbar,
   Typography, useMediaQuery
 } from "@mui/material";
 import DashboardRoundedIcon from "@mui/icons-material/DashboardRounded";
@@ -30,10 +30,12 @@ const nav = [
 type Item = { id: string; code: string; name: string; type: string; unit: string; stock: number; minimumStock: number };
 type UnitOption = { code: string; name: string };
 type PurchaseItem = { id: string; code: string; name: string; unit: string };
-type Supplier = { id: string; name: string };
-type PurchaseOrder = { id: string; number: string; supplier: string; date: string; status: string; lineCount: number; total: number };
-type PurchaseOrderDetail = { id: string; number: string; supplierId: string; date: string; status: string; notes: string; lines: Array<{ itemId: string; quantity: number; rate: number; taxPercent: number }> };
-type PurchaseLine = { itemId: string; quantity: string; rate: string; taxPercent: string };
+type SupplierSiteOption = { id: string; siteCode: string; siteName: string; isPrimary: boolean };
+type Supplier = { id: string; name: string; sites?: SupplierSiteOption[] };
+type WarehouseOption = { id: string; name: string; location: string | null; isDefault: boolean };
+type PurchaseOrder = { id: string; number: string; supplier: string; date: string; status: string; lineCount: number; total: number; currencyCode?: string };
+type PurchaseOrderDetail = { id: string; number: string; supplierId: string; supplierSiteId: string; date: string; expectedDate: string; status: string; buyerName: string; vendorReference: string; currencyCode: string; paymentTerms: string; deliveryTerms: string; shippingMethod: string; warehouseId: string; shipToName: string; shipToContact: string; shipToPhone: string; shipToAddress: string; shipToCity: string; shipToState: string; shipToPostalCode: string; shipToCountry: string; billToName: string; billToGstin: string; billToEmail: string; billToAddress: string; billToCity: string; billToState: string; billToPostalCode: string; billToCountry: string; notes: string; lines: Array<{ itemId: string; quantity: number; rate: number; taxPercent: number; discountPercent: number; expectedDate: string }> };
+type PurchaseLine = { itemId: string; quantity: string; rate: string; taxPercent: string; discountPercent?: string; expectedDate?: string };
 type SalesOrder = { id: string; number: string; customer: string; date: string; status: string; lineCount: number; total: number };
 type SalesOrderDetail = { id: string; number: string; customerId: string; date: string; status: string; notes: string; lines: Array<{ itemId: string; quantity: number; rate: number; taxPercent: number }> };
 type SalesItem = PurchaseItem & { sellingPrice: number };
@@ -49,8 +51,11 @@ const localDate = () => {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 };
 const makeOrderNumber = () => `PO-${new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14)}`;
-const formatMoney = (amount: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(amount);
-const lineTotal = (line: PurchaseLine) => Number(line.quantity || 0) * Number(line.rate || 0) * (1 + Number(line.taxPercent || 0) / 100);
+const formatMoney = (amount: number, currency = "INR") => new Intl.NumberFormat("en-IN", { style: "currency", currency, maximumFractionDigits: 2 }).format(amount);
+const lineTotal = (line: PurchaseLine) => Number(line.quantity || 0) * Number(line.rate || 0) * (1 - Number(line.discountPercent || 0) / 100) * (1 + Number(line.taxPercent || 0) / 100);
+const lineSubtotal = (line: PurchaseLine) => Number(line.quantity || 0) * Number(line.rate || 0);
+const lineDiscount = (line: PurchaseLine) => lineSubtotal(line) * Number(line.discountPercent || 0) / 100;
+const lineTax = (line: PurchaseLine) => (lineSubtotal(line) - lineDiscount(line)) * Number(line.taxPercent || 0) / 100;
 const blankSite = (isPrimary = false): SupplierSiteDraft => ({ siteCode: "", siteName: "", siteType: "PURCHASING", contactPerson: "", phone: "", email: "", gstin: "", address: "", city: "", state: "", postalCode: "", isPrimary });
 const blankCustomerSite = (isPrimary = false): SupplierSiteDraft => ({ ...blankSite(isPrimary), siteType: "SALES" });
 
@@ -97,12 +102,15 @@ export default function App() {
   const [orders, setOrders] = useState<PurchaseOrder[]>([]);
   const [purchaseItems, setPurchaseItems] = useState<PurchaseItem[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [purchaseWarehouses, setPurchaseWarehouses] = useState<WarehouseOption[]>([]);
+  const [purchaseCompany, setPurchaseCompany] = useState({ name: "", address: "", gstin: "" });
   const [purchasesError, setPurchasesError] = useState("");
   const [purchaseSaving, setPurchaseSaving] = useState(false);
   const [purchaseError, setPurchaseError] = useState("");
   const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
-  const [purchaseForm, setPurchaseForm] = useState({ number: makeOrderNumber(), date: localDate(), status: "DRAFT", supplierId: "new", newSupplierName: "", notes: "" });
-  const [purchaseLines, setPurchaseLines] = useState<PurchaseLine[]>([{ itemId: "", quantity: "1", rate: "0", taxPercent: "0" }]);
+  const [purchaseForm, setPurchaseForm] = useState({ number: makeOrderNumber(), date: localDate(), expectedDate: "", status: "DRAFT", supplierId: "new", newSupplierName: "", supplierSiteId: "", warehouseId: "", buyerName: "", vendorReference: "", currencyCode: "INR", paymentTerms: "Net 30", deliveryTerms: "", shippingMethod: "", shipToName: "", shipToContact: "", shipToPhone: "", shipToAddress: "", shipToCity: "", shipToState: "", shipToPostalCode: "", shipToCountry: "India", billToName: "", billToGstin: "", billToEmail: "", billToAddress: "", billToCity: "", billToState: "", billToPostalCode: "", billToCountry: "India", notes: "" });
+  const [purchaseLines, setPurchaseLines] = useState<PurchaseLine[]>([{ itemId: "", quantity: "1", rate: "0", taxPercent: "0", discountPercent: "0", expectedDate: "" }]);
+  const [purchaseTab, setPurchaseTab] = useState(0);
 
   const [salesOrders, setSalesOrders] = useState<SalesOrder[]>([]);
   const [salesItems, setSalesItems] = useState<SalesItem[]>([]);
@@ -171,6 +179,8 @@ export default function App() {
       setOrders(ordersData as PurchaseOrder[]);
       setPurchaseItems(optionsData.items as PurchaseItem[]);
       setSuppliers(optionsData.suppliers as Supplier[]);
+      setPurchaseWarehouses(optionsData.warehouses as WarehouseOption[]);
+      setPurchaseCompany({ name: optionsData.companyName ?? "", address: optionsData.companyAddress ?? "", gstin: optionsData.companyGstin ?? "" });
     } catch (error) {
       setPurchasesError(error instanceof Error ? error.message : "Could not connect to the SmartBiz API.");
     }
@@ -260,8 +270,9 @@ export default function App() {
 
   const startPurchaseOrder = () => {
     setEditingOrderId(null);
-    setPurchaseForm({ number: makeOrderNumber(), date: localDate(), status: "DRAFT", supplierId: "new", newSupplierName: "", notes: "" });
-    setPurchaseLines([{ itemId: purchaseItems[0]?.id ?? "", quantity: "1", rate: "0", taxPercent: "0" }]);
+    setPurchaseTab(0);
+    setPurchaseForm({ number: makeOrderNumber(), date: localDate(), expectedDate: "", status: "DRAFT", supplierId: "new", newSupplierName: "", supplierSiteId: "", warehouseId: purchaseWarehouses.find((warehouse) => warehouse.isDefault)?.id ?? "", buyerName: "", vendorReference: "", currencyCode: "INR", paymentTerms: "Net 30", deliveryTerms: "", shippingMethod: "", shipToName: "", shipToContact: "", shipToPhone: "", shipToAddress: "", shipToCity: "", shipToState: "", shipToPostalCode: "", shipToCountry: "India", billToName: purchaseCompany.name, billToGstin: purchaseCompany.gstin, billToEmail: "", billToAddress: purchaseCompany.address, billToCity: "", billToState: "", billToPostalCode: "", billToCountry: "India", notes: "" });
+    setPurchaseLines([{ itemId: purchaseItems[0]?.id ?? "", quantity: "1", rate: "0", taxPercent: "0", discountPercent: "0", expectedDate: "" }]);
     setPurchaseError("");
     setPage("New Purchase Order");
   };
@@ -273,9 +284,10 @@ export default function App() {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Could not load the purchase order.");
       const order = result as PurchaseOrderDetail;
+      setPurchaseTab(0);
       setEditingOrderId(order.id);
-      setPurchaseForm({ number: order.number, date: order.date, status: order.status, supplierId: order.supplierId, newSupplierName: "", notes: order.notes });
-      setPurchaseLines(order.lines.map((line) => ({ itemId: line.itemId, quantity: String(line.quantity), rate: String(line.rate), taxPercent: String(line.taxPercent) })));
+      setPurchaseForm({ number: order.number, date: order.date, expectedDate: order.expectedDate, status: order.status, supplierId: order.supplierId, newSupplierName: "", supplierSiteId: order.supplierSiteId, warehouseId: order.warehouseId, buyerName: order.buyerName, vendorReference: order.vendorReference, currencyCode: order.currencyCode || "INR", paymentTerms: order.paymentTerms, deliveryTerms: order.deliveryTerms, shippingMethod: order.shippingMethod, shipToName: order.shipToName, shipToContact: order.shipToContact, shipToPhone: order.shipToPhone, shipToAddress: order.shipToAddress, shipToCity: order.shipToCity, shipToState: order.shipToState, shipToPostalCode: order.shipToPostalCode, shipToCountry: order.shipToCountry, billToName: order.billToName, billToGstin: order.billToGstin, billToEmail: order.billToEmail, billToAddress: order.billToAddress, billToCity: order.billToCity, billToState: order.billToState, billToPostalCode: order.billToPostalCode, billToCountry: order.billToCountry, notes: order.notes });
+      setPurchaseLines(order.lines.map((line) => ({ itemId: line.itemId, quantity: String(line.quantity), rate: String(line.rate), taxPercent: String(line.taxPercent), discountPercent: String(line.discountPercent), expectedDate: line.expectedDate })));
       setPage(order.status === "DRAFT" ? "Edit Purchase Order" : "View Purchase Order");
     } catch (error) {
       setPurchaseError(error instanceof Error ? error.message : "Could not load the purchase order.");
@@ -296,8 +308,33 @@ export default function App() {
           status: purchaseForm.status,
           supplierId: purchaseForm.supplierId === "new" ? undefined : purchaseForm.supplierId,
           newSupplierName: purchaseForm.supplierId === "new" ? purchaseForm.newSupplierName : undefined,
+          supplierSiteId: purchaseForm.supplierSiteId || undefined,
+          warehouseId: purchaseForm.warehouseId || undefined,
+          expectedDate: purchaseForm.expectedDate || undefined,
+          buyerName: purchaseForm.buyerName,
+          vendorReference: purchaseForm.vendorReference,
+          currencyCode: purchaseForm.currencyCode,
+          paymentTerms: purchaseForm.paymentTerms,
+          deliveryTerms: purchaseForm.deliveryTerms,
+          shippingMethod: purchaseForm.shippingMethod,
+          shipToName: purchaseForm.shipToName,
+          shipToContact: purchaseForm.shipToContact,
+          shipToPhone: purchaseForm.shipToPhone,
+          shipToAddress: purchaseForm.shipToAddress,
+          shipToCity: purchaseForm.shipToCity,
+          shipToState: purchaseForm.shipToState,
+          shipToPostalCode: purchaseForm.shipToPostalCode,
+          shipToCountry: purchaseForm.shipToCountry,
+          billToName: purchaseForm.billToName,
+          billToGstin: purchaseForm.billToGstin,
+          billToEmail: purchaseForm.billToEmail,
+          billToAddress: purchaseForm.billToAddress,
+          billToCity: purchaseForm.billToCity,
+          billToState: purchaseForm.billToState,
+          billToPostalCode: purchaseForm.billToPostalCode,
+          billToCountry: purchaseForm.billToCountry,
           notes: purchaseForm.notes,
-          lines: purchaseLines.map((line) => ({ itemId: line.itemId, quantity: Number(line.quantity), rate: Number(line.rate), taxPercent: Number(line.taxPercent) }))
+          lines: purchaseLines.map((line) => ({ itemId: line.itemId, quantity: Number(line.quantity), rate: Number(line.rate), taxPercent: Number(line.taxPercent), discountPercent: Number(line.discountPercent || 0), expectedDate: line.expectedDate || undefined }))
         })
       });
       const result = await response.json();
@@ -639,7 +676,7 @@ export default function App() {
         <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}><Typography variant="h6" fontWeight={700}>Purchase orders</Typography><Chip label={`${orders.length} orders`} size="small" color="primary" variant="outlined" /></Stack>
         {purchasesError && <Alert severity="error" sx={{ mb: 2 }}>{purchasesError}</Alert>}
         <Table size="small"><TableHead><TableRow>{["PO number", "Order date", "Supplier", "Lines", "Total", "Status", "Action"].map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>
-          {orders.map((order) => <TableRow key={order.id} hover onClick={() => void editPurchaseOrder(order.id)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); void editPurchaseOrder(order.id); } }} tabIndex={0} role="button" aria-label={`Open purchase order ${order.number}`} sx={{ cursor: "pointer", "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: -2 } }}><TableCell>{order.number}</TableCell><TableCell>{order.date}</TableCell><TableCell>{order.supplier}</TableCell><TableCell>{order.lineCount}</TableCell><TableCell>{formatMoney(order.total)}</TableCell><TableCell><Chip size="small" color={order.status === "ORDERED" ? "primary" : "default"} label={order.status === "ORDERED" ? "Ordered" : "Draft"} /></TableCell><TableCell>{order.status === "DRAFT" ? <Button size="small" onClick={(event) => { event.stopPropagation(); void editPurchaseOrder(order.id); }}>Edit</Button> : <Typography variant="body2" color="text.secondary">Locked</Typography>}</TableCell></TableRow>)}
+          {orders.map((order) => <TableRow key={order.id} hover onClick={() => void editPurchaseOrder(order.id)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); void editPurchaseOrder(order.id); } }} tabIndex={0} role="button" aria-label={`Open purchase order ${order.number}`} sx={{ cursor: "pointer", "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: -2 } }}><TableCell>{order.number}</TableCell><TableCell>{order.date}</TableCell><TableCell>{order.supplier}</TableCell><TableCell>{order.lineCount}</TableCell><TableCell>{formatMoney(order.total, order.currencyCode || "INR")}</TableCell><TableCell><Chip size="small" color={order.status === "ORDERED" ? "primary" : "default"} label={order.status === "ORDERED" ? "Ordered" : "Draft"} /></TableCell><TableCell>{order.status === "DRAFT" ? <Button size="small" onClick={(event) => { event.stopPropagation(); void editPurchaseOrder(order.id); }}>Edit</Button> : <Typography variant="body2" color="text.secondary">Locked</Typography>}</TableCell></TableRow>)}
           {!purchasesError && orders.length === 0 && <TableRow><TableCell colSpan={7} align="center">No purchase orders yet. Create one to get started.</TableCell></TableRow>}
         </TableBody></Table>
       </CardContent></Card>}
@@ -650,25 +687,72 @@ export default function App() {
         {purchaseError && <Alert severity="error" sx={{ mb: 2 }}>{purchaseError}</Alert>}
         {purchaseItems.length === 0 && <Alert severity="info" sx={{ mb: 2 }}>Add at least one active item before creating a purchase order.</Alert>}
         <Box component="form" onSubmit={savePurchaseOrder}>
-          <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "repeat(2, 1fr)" }, gap: 2 }}>
+          <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "repeat(2, 1fr)", xl: "repeat(3, 1fr)" }, gap: 2 }}>
             <TextField label="PO number" value={purchaseForm.number} onChange={(e) => setPurchaseForm({ ...purchaseForm, number: e.target.value })} required disabled={page === "View Purchase Order"} inputProps={{ maxLength: 40 }} />
             <TextField label="Order date" type="date" value={purchaseForm.date} onChange={(e) => setPurchaseForm({ ...purchaseForm, date: e.target.value })} required disabled={page === "View Purchase Order"} InputLabelProps={{ shrink: true }} />
-            <TextField select label="Supplier" value={purchaseForm.supplierId} onChange={(e) => setPurchaseForm({ ...purchaseForm, supplierId: e.target.value })} required disabled={page === "View Purchase Order"}><MenuItem value="new">Add a new supplier</MenuItem>{suppliers.map((supplier) => <MenuItem key={supplier.id} value={supplier.id}>{supplier.name}</MenuItem>)}</TextField>
+            <TextField label="Expected delivery date" type="date" value={purchaseForm.expectedDate} onChange={(e) => setPurchaseForm({ ...purchaseForm, expectedDate: e.target.value })} disabled={page === "View Purchase Order"} InputLabelProps={{ shrink: true }} />
+            <TextField select label="Supplier" value={purchaseForm.supplierId} onChange={(e) => setPurchaseForm({ ...purchaseForm, supplierId: e.target.value, supplierSiteId: suppliers.find((supplier) => supplier.id === e.target.value)?.sites?.find((site) => site.isPrimary)?.id ?? "" })} required disabled={page === "View Purchase Order"}><MenuItem value="new">Add a new supplier</MenuItem>{suppliers.map((supplier) => <MenuItem key={supplier.id} value={supplier.id}>{supplier.name}</MenuItem>)}</TextField>
             {purchaseForm.supplierId === "new" && <TextField label="New supplier name" value={purchaseForm.newSupplierName} onChange={(e) => setPurchaseForm({ ...purchaseForm, newSupplierName: e.target.value })} required disabled={page === "View Purchase Order"} inputProps={{ maxLength: 160 }} />}
+            {purchaseForm.supplierId !== "new" && <TextField select label="Supplier site" value={purchaseForm.supplierSiteId} onChange={(e) => setPurchaseForm({ ...purchaseForm, supplierSiteId: e.target.value })} disabled={page === "View Purchase Order"}><MenuItem value="">Select supplier site (optional)</MenuItem>{(suppliers.find((supplier) => supplier.id === purchaseForm.supplierId)?.sites ?? []).map((site) => <MenuItem key={site.id} value={site.id}>{site.siteCode} · {site.siteName}{site.isPrimary ? " (Primary)" : ""}</MenuItem>)}</TextField>}
+            <TextField label="Buyer / requester" value={purchaseForm.buyerName} onChange={(e) => setPurchaseForm({ ...purchaseForm, buyerName: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 120 }} />
+            <TextField label="Supplier reference" value={purchaseForm.vendorReference} onChange={(e) => setPurchaseForm({ ...purchaseForm, vendorReference: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 80 }} />
+            <TextField select label="Currency" value={purchaseForm.currencyCode} onChange={(e) => setPurchaseForm({ ...purchaseForm, currencyCode: e.target.value })} disabled={page === "View Purchase Order"}><MenuItem value="INR">INR · Indian Rupee</MenuItem><MenuItem value="USD">USD · US Dollar</MenuItem><MenuItem value="EUR">EUR · Euro</MenuItem><MenuItem value="GBP">GBP · British Pound</MenuItem></TextField>
+            <TextField label="Payment terms" value={purchaseForm.paymentTerms} onChange={(e) => setPurchaseForm({ ...purchaseForm, paymentTerms: e.target.value })} disabled={page === "View Purchase Order"} placeholder="Net 30" inputProps={{ maxLength: 80 }} />
+            <TextField label="Delivery terms" value={purchaseForm.deliveryTerms} onChange={(e) => setPurchaseForm({ ...purchaseForm, deliveryTerms: e.target.value })} disabled={page === "View Purchase Order"} placeholder="Incoterms / agreed terms" inputProps={{ maxLength: 80 }} />
+            <TextField label="Shipping method" value={purchaseForm.shippingMethod} onChange={(e) => setPurchaseForm({ ...purchaseForm, shippingMethod: e.target.value })} disabled={page === "View Purchase Order"} placeholder="Road, courier, pickup…" inputProps={{ maxLength: 80 }} />
+            <TextField select label="Ship-to warehouse" value={purchaseForm.warehouseId} onChange={(e) => setPurchaseForm({ ...purchaseForm, warehouseId: e.target.value })} disabled={page === "View Purchase Order"}><MenuItem value="">Select warehouse (optional)</MenuItem>{purchaseWarehouses.map((warehouse) => <MenuItem key={warehouse.id} value={warehouse.id}>{warehouse.name}{warehouse.location ? ` · ${warehouse.location}` : ""}{warehouse.isDefault ? " (Default)" : ""}</MenuItem>)}</TextField>
             <TextField select label="Status" value={purchaseForm.status} onChange={(e) => setPurchaseForm({ ...purchaseForm, status: e.target.value })} disabled={page === "View Purchase Order"}><MenuItem value="DRAFT">Draft</MenuItem><MenuItem value="ORDERED">Ordered</MenuItem></TextField>
-            <TextField label="Notes" value={purchaseForm.notes} onChange={(e) => setPurchaseForm({ ...purchaseForm, notes: e.target.value })} multiline minRows={2} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 2000 }} sx={{ gridColumn: { md: "1 / -1" } }} />
+            <TextField label="Notes / instructions" value={purchaseForm.notes} onChange={(e) => setPurchaseForm({ ...purchaseForm, notes: e.target.value })} multiline minRows={2} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 2000 }} sx={{ gridColumn: { md: "1 / -1" } }} />
           </Box>
 
-          <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mt: 3, mb: 1 }}><Typography variant="subtitle1" fontWeight={700}>Order lines</Typography>{page !== "View Purchase Order" && <Button startIcon={<AddIcon />} disabled={purchaseItems.length === 0} onClick={() => setPurchaseLines([...purchaseLines, { itemId: purchaseItems[0]?.id ?? "", quantity: "1", rate: "0", taxPercent: "0" }])}>Add line</Button>}</Stack>
-          <Stack spacing={1.5}>{purchaseLines.map((line, index) => <Card variant="outlined" key={index}><CardContent sx={{ "&:last-child": { pb: 2 } }}><Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr 1fr", lg: "2fr 1fr 1.2fr 1fr 1.2fr auto" }, gap: 1.5, alignItems: "center" }}>
+          <Tabs value={purchaseTab} onChange={(_event, value: number) => setPurchaseTab(value)} aria-label="Purchase order sections" sx={{ mt: 3, mb: 2, borderBottom: 1, borderColor: "divider" }}>
+            <Tab label="Lines" />
+            <Tab label="Ship to" />
+            <Tab label="Bill to" />
+          </Tabs>
+          {purchaseTab === 0 && <>
+          <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}><Typography variant="subtitle1" fontWeight={700}>Order lines</Typography>{page !== "View Purchase Order" && <Button startIcon={<AddIcon />} disabled={purchaseItems.length === 0} onClick={() => setPurchaseLines([...purchaseLines, { itemId: purchaseItems[0]?.id ?? "", quantity: "1", rate: "0", taxPercent: "0", discountPercent: "0", expectedDate: purchaseForm.expectedDate }])}>Add line</Button>}</Stack>
+          <Stack spacing={1.5}>{purchaseLines.map((line, index) => <Card variant="outlined" key={index}><CardContent sx={{ "&:last-child": { pb: 2 } }}><Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr 1fr", md: "repeat(3, 1fr)", xl: "2fr .8fr .8fr 1.1fr .9fr .9fr 1.2fr 1.2fr auto" }, gap: 1.5, alignItems: "center" }}>
             <TextField select label="Item" value={line.itemId} onChange={(e) => setPurchaseLines(purchaseLines.map((current, i) => i === index ? { ...current, itemId: e.target.value } : current))} required disabled={page === "View Purchase Order"}>{purchaseItems.map((item) => <MenuItem key={item.id} value={item.id}>{item.code} · {item.name} ({item.unit})</MenuItem>)}</TextField>
             <TextField label="Quantity" type="number" value={line.quantity} onChange={(e) => setPurchaseLines(purchaseLines.map((current, i) => i === index ? { ...current, quantity: e.target.value } : current))} required disabled={page === "View Purchase Order"} inputProps={{ min: 0.001, step: "0.001" }} />
-            <TextField label="Rate" type="number" value={line.rate} onChange={(e) => setPurchaseLines(purchaseLines.map((current, i) => i === index ? { ...current, rate: e.target.value } : current))} required disabled={page === "View Purchase Order"} inputProps={{ min: 0, step: "0.0001" }} />
+            <TextField label="Unit" value={purchaseItems.find((item) => item.id === line.itemId)?.unit ?? ""} disabled />
+            <TextField label="Unit price" type="number" value={line.rate} onChange={(e) => setPurchaseLines(purchaseLines.map((current, i) => i === index ? { ...current, rate: e.target.value } : current))} required disabled={page === "View Purchase Order"} inputProps={{ min: 0, step: "0.0001" }} />
+            <TextField label="Discount %" type="number" value={line.discountPercent ?? "0"} onChange={(e) => setPurchaseLines(purchaseLines.map((current, i) => i === index ? { ...current, discountPercent: e.target.value } : current))} disabled={page === "View Purchase Order"} inputProps={{ min: 0, max: 100, step: "0.001" }} />
             <TextField label="Tax %" type="number" value={line.taxPercent} onChange={(e) => setPurchaseLines(purchaseLines.map((current, i) => i === index ? { ...current, taxPercent: e.target.value } : current))} disabled={page === "View Purchase Order"} inputProps={{ min: 0, max: 100, step: "0.001" }} />
-            <Box sx={{ px: 1 }}><Typography variant="caption" color="text.secondary">Line total</Typography><Typography fontWeight={700}>{formatMoney(lineTotal(line))}</Typography></Box>
+            <TextField label="Required date" type="date" value={line.expectedDate ?? ""} onChange={(e) => setPurchaseLines(purchaseLines.map((current, i) => i === index ? { ...current, expectedDate: e.target.value } : current))} disabled={page === "View Purchase Order"} InputLabelProps={{ shrink: true }} />
+            <Box sx={{ px: 1 }}><Typography variant="caption" color="text.secondary">Line total</Typography><Typography fontWeight={700}>{formatMoney(lineTotal(line), purchaseForm.currencyCode)}</Typography></Box>
             {page !== "View Purchase Order" && <IconButton aria-label="Remove line" disabled={purchaseLines.length === 1} onClick={() => setPurchaseLines(purchaseLines.filter((_, i) => i !== index))}><DeleteOutlineIcon /></IconButton>}
           </Box></CardContent></Card>)}</Stack>
-          <Stack direction="row" justifyContent="flex-end" sx={{ mt: 2 }}><Typography variant="h6" fontWeight={800}>Order total: {formatMoney(purchaseLines.reduce((total, line) => total + lineTotal(line), 0))}</Typography></Stack>
+          <Stack spacing={0.5} alignItems="flex-end" sx={{ mt: 2 }}>
+            <Typography variant="body2" color="text.secondary">Subtotal: {formatMoney(purchaseLines.reduce((total, line) => total + lineSubtotal(line), 0), purchaseForm.currencyCode)}</Typography>
+            <Typography variant="body2" color="text.secondary">Discounts: −{formatMoney(purchaseLines.reduce((total, line) => total + lineDiscount(line), 0), purchaseForm.currencyCode)}</Typography>
+            <Typography variant="body2" color="text.secondary">Tax: {formatMoney(purchaseLines.reduce((total, line) => total + lineTax(line), 0), purchaseForm.currencyCode)}</Typography>
+            <Typography variant="h6" fontWeight={800}>Order total: {formatMoney(purchaseLines.reduce((total, line) => total + lineTotal(line), 0), purchaseForm.currencyCode)}</Typography>
+          </Stack>
+          </>}
+          {purchaseTab === 1 && <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "repeat(2, 1fr)" }, gap: 2, py: 1 }}>
+            <TextField label="Ship-to name / organization" value={purchaseForm.shipToName} onChange={(e) => setPurchaseForm({ ...purchaseForm, shipToName: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 160 }} />
+            <TextField label="Receiving contact" value={purchaseForm.shipToContact} onChange={(e) => setPurchaseForm({ ...purchaseForm, shipToContact: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 120 }} />
+            <TextField label="Contact phone" value={purchaseForm.shipToPhone} onChange={(e) => setPurchaseForm({ ...purchaseForm, shipToPhone: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 30 }} />
+            <TextField label="Country" value={purchaseForm.shipToCountry} onChange={(e) => setPurchaseForm({ ...purchaseForm, shipToCountry: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 80 }} />
+            <TextField label="Street address" value={purchaseForm.shipToAddress} onChange={(e) => setPurchaseForm({ ...purchaseForm, shipToAddress: e.target.value })} multiline minRows={3} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 2000 }} sx={{ gridColumn: { md: "1 / -1" } }} />
+            <TextField label="City" value={purchaseForm.shipToCity} onChange={(e) => setPurchaseForm({ ...purchaseForm, shipToCity: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 80 }} />
+            <TextField label="State / province" value={purchaseForm.shipToState} onChange={(e) => setPurchaseForm({ ...purchaseForm, shipToState: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 80 }} />
+            <TextField label="Postal code" value={purchaseForm.shipToPostalCode} onChange={(e) => setPurchaseForm({ ...purchaseForm, shipToPostalCode: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 12 }} />
+          </Box>}
+          {purchaseTab === 2 && <Box sx={{ py: 1 }}>
+            {page !== "View Purchase Order" && <Stack direction="row" justifyContent="flex-end" sx={{ mb: 2 }}><Button onClick={() => setPurchaseForm({ ...purchaseForm, billToName: purchaseForm.shipToName, billToAddress: purchaseForm.shipToAddress, billToCity: purchaseForm.shipToCity, billToState: purchaseForm.shipToState, billToPostalCode: purchaseForm.shipToPostalCode, billToCountry: purchaseForm.shipToCountry })}>Copy ship-to address</Button></Stack>}
+            <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "repeat(2, 1fr)" }, gap: 2 }}>
+              <TextField label="Bill-to name / legal entity" value={purchaseForm.billToName} onChange={(e) => setPurchaseForm({ ...purchaseForm, billToName: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 160 }} />
+              <TextField label="GSTIN / tax registration" value={purchaseForm.billToGstin} onChange={(e) => setPurchaseForm({ ...purchaseForm, billToGstin: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 15 }} />
+              <TextField label="Billing email" type="email" value={purchaseForm.billToEmail} onChange={(e) => setPurchaseForm({ ...purchaseForm, billToEmail: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 160 }} />
+              <TextField label="Country" value={purchaseForm.billToCountry} onChange={(e) => setPurchaseForm({ ...purchaseForm, billToCountry: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 80 }} />
+              <TextField label="Billing address" value={purchaseForm.billToAddress} onChange={(e) => setPurchaseForm({ ...purchaseForm, billToAddress: e.target.value })} multiline minRows={3} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 2000 }} sx={{ gridColumn: { md: "1 / -1" } }} />
+              <TextField label="City" value={purchaseForm.billToCity} onChange={(e) => setPurchaseForm({ ...purchaseForm, billToCity: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 80 }} />
+              <TextField label="State / province" value={purchaseForm.billToState} onChange={(e) => setPurchaseForm({ ...purchaseForm, billToState: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 80 }} />
+              <TextField label="Postal code" value={purchaseForm.billToPostalCode} onChange={(e) => setPurchaseForm({ ...purchaseForm, billToPostalCode: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 12 }} />
+            </Box>
+          </Box>}
           {page !== "View Purchase Order" && <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => { setEditingOrderId(null); setPage("Purchases"); }}>Cancel</Button><Button type="submit" variant="contained" disabled={purchaseSaving || purchaseItems.length === 0}>{purchaseSaving ? "Saving…" : editingOrderId ? "Update purchase order" : "Save purchase order"}</Button></Stack>}
         </Box>
       </CardContent></Card>}

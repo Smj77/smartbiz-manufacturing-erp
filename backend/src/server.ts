@@ -30,18 +30,47 @@ const itemInput = z.object({
   minimumStock: z.number().finite().min(0).default(0)
 });
 
+const optionalEmail = z.preprocess((value) => value === "" ? undefined : value, z.string().trim().email().max(160).optional());
+
 const purchaseOrderInput = z.object({
   poNumber: z.string().trim().min(1).max(40),
   orderDate: z.string().date(),
   status: z.enum(["DRAFT", "ORDERED"]),
   supplierId: z.string().uuid().optional(),
   newSupplierName: z.string().trim().min(1).max(160).optional(),
+  supplierSiteId: z.string().uuid().optional(),
+  warehouseId: z.string().uuid().optional(),
+  expectedDate: z.string().date().optional(),
+  buyerName: z.string().trim().max(120).optional(),
+  vendorReference: z.string().trim().max(80).optional(),
+  currencyCode: z.string().trim().length(3).default("INR"),
+  paymentTerms: z.string().trim().max(80).optional(),
+  deliveryTerms: z.string().trim().max(80).optional(),
+  shippingMethod: z.string().trim().max(80).optional(),
+  shipToName: z.string().trim().max(160).optional(),
+  shipToContact: z.string().trim().max(120).optional(),
+  shipToPhone: z.string().trim().max(30).optional(),
+  shipToAddress: z.string().trim().max(2000).optional(),
+  shipToCity: z.string().trim().max(80).optional(),
+  shipToState: z.string().trim().max(80).optional(),
+  shipToPostalCode: z.string().trim().max(12).optional(),
+  shipToCountry: z.string().trim().max(80).optional(),
+  billToName: z.string().trim().max(160).optional(),
+  billToGstin: z.string().trim().max(15).optional(),
+  billToEmail: optionalEmail,
+  billToAddress: z.string().trim().max(2000).optional(),
+  billToCity: z.string().trim().max(80).optional(),
+  billToState: z.string().trim().max(80).optional(),
+  billToPostalCode: z.string().trim().max(12).optional(),
+  billToCountry: z.string().trim().max(80).optional(),
   notes: z.string().trim().max(2000).optional(),
   lines: z.array(z.object({
     itemId: z.string().uuid(),
     quantity: z.number().finite().positive().max(999999999999),
     rate: z.number().finite().min(0).max(999999999999),
-    taxPercent: z.number().finite().min(0).max(100)
+    taxPercent: z.number().finite().min(0).max(100),
+    discountPercent: z.number().finite().min(0).max(100).default(0),
+    expectedDate: z.string().date().optional()
   })).min(1).max(100).refine((lines) => new Set(lines.map((line) => line.itemId)).size === lines.length, "Each item can appear once per purchase order.")
 }).refine((data) => Boolean(data.supplierId) !== Boolean(data.newSupplierName), "Select an existing supplier or enter a new supplier name.");
 
@@ -60,7 +89,6 @@ const salesOrderInput = z.object({
   })).min(1).max(100).refine((lines) => new Set(lines.map((line) => line.itemId)).size === lines.length, "Each item can appear once per sales order.")
 }).refine((data) => Boolean(data.customerId) !== Boolean(data.newCustomerName), "Select an existing customer or enter a new customer name.");
 
-const optionalEmail = z.preprocess((value) => value === "" ? undefined : value, z.string().trim().email().max(160).optional());
 const siteInput = z.object({
   siteCode: z.string().trim().min(1).max(40),
   siteName: z.string().trim().min(1).max(120),
@@ -296,14 +324,18 @@ app.post("/api/items", async (req, res) => {
 app.get("/api/purchases/options", async (_req, res) => {
   try {
     const company = await prisma.company.findFirst({ orderBy: { createdAt: "asc" } });
-    if (!company) return res.json({ companyName: null, suppliers: [], items: [] });
-    const [suppliers, items] = await Promise.all([
-      prisma.supplier.findMany({ where: { companyId: company.id, isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
+    if (!company) return res.json({ companyName: null, suppliers: [], warehouses: [], items: [] });
+    const [suppliers, warehouses, items] = await Promise.all([
+      prisma.supplier.findMany({ where: { companyId: company.id, isActive: true }, orderBy: { name: "asc" }, include: { sites: { where: { isActive: true }, orderBy: [{ isPrimary: "desc" }, { siteName: "asc" }], select: { id: true, siteCode: true, siteName: true, isPrimary: true } } } }),
+      prisma.warehouse.findMany({ where: { companyId: company.id }, orderBy: [{ isDefault: "desc" }, { name: "asc" }], select: { id: true, name: true, location: true, isDefault: true } }),
       prisma.item.findMany({ where: { companyId: company.id, isActive: true }, include: { unit: true }, orderBy: { name: "asc" } })
     ]);
     res.json({
       companyName: company.name,
-      suppliers,
+      companyAddress: company.address ?? "",
+      companyGstin: company.gstin ?? "",
+      suppliers: suppliers.map((supplier) => ({ id: supplier.id, name: supplier.name, sites: supplier.sites })),
+      warehouses,
       items: items.map((item) => ({ id: item.id, code: item.itemCode, name: item.name, unit: item.unit.code }))
     });
   } catch (error) {
@@ -325,6 +357,7 @@ app.get("/api/purchases", async (_req, res) => {
       number: order.poNumber,
       supplier: order.supplier.name,
       date: order.orderDate.toISOString().slice(0, 10),
+      currencyCode: order.currencyCode.trim(),
       status: order.status,
       lineCount: order.lines.length,
       total: order.lines.reduce((sum, line) => sum + Number(line.lineTotal), 0)
@@ -342,18 +375,45 @@ app.get("/api/purchases/:id", async (req, res) => {
     if (!company) return res.status(404).json({ error: "Purchase order not found." });
     const order = await prisma.purchaseOrder.findFirst({
       where: { id: id.data, companyId: company.id },
-      include: { supplier: true, lines: { include: { item: true } } }
+      include: { supplier: true, supplierSite: true, warehouse: true, lines: { include: { item: { include: { unit: true } } } } }
     });
     if (!order) return res.status(404).json({ error: "Purchase order not found." });
     res.json({
       id: order.id,
       number: order.poNumber,
       supplierId: order.supplierId,
+      supplierSiteId: order.supplierSiteId ?? "",
       supplier: order.supplier.name,
       date: order.orderDate.toISOString().slice(0, 10),
+      expectedDate: order.expectedDate?.toISOString().slice(0, 10) ?? "",
       status: order.status,
+      buyerName: order.buyerName ?? "",
+      vendorReference: order.vendorReference ?? "",
+      currencyCode: order.currencyCode.trim(),
+      paymentTerms: order.paymentTerms ?? "",
+      deliveryTerms: order.deliveryTerms ?? "",
+      shippingMethod: order.shippingMethod ?? "",
+      shipToName: order.shipToName ?? "",
+      shipToContact: order.shipToContact ?? "",
+      shipToPhone: order.shipToPhone ?? "",
+      shipToAddress: order.shipToAddress ?? "",
+      shipToCity: order.shipToCity ?? "",
+      shipToState: order.shipToState ?? "",
+      shipToPostalCode: order.shipToPostalCode ?? "",
+      shipToCountry: order.shipToCountry ?? "",
+      billToName: order.billToName ?? "",
+      billToGstin: order.billToGstin ?? "",
+      billToEmail: order.billToEmail ?? "",
+      billToAddress: order.billToAddress ?? "",
+      billToCity: order.billToCity ?? "",
+      billToState: order.billToState ?? "",
+      billToPostalCode: order.billToPostalCode ?? "",
+      billToCountry: order.billToCountry ?? "",
+      warehouseId: order.warehouseId ?? "",
+      warehouseName: order.warehouse?.name ?? "",
+      supplierSiteName: order.supplierSite?.siteName ?? "",
       notes: order.notes ?? "",
-      lines: order.lines.map((line) => ({ itemId: line.itemId, code: line.item.itemCode, name: line.item.name, quantity: Number(line.quantity), rate: Number(line.rate), taxPercent: Number(line.taxPercent), total: Number(line.lineTotal) })),
+      lines: order.lines.map((line) => ({ itemId: line.itemId, code: line.item.itemCode, name: line.item.name, unit: line.item.unit.code, quantity: Number(line.quantity), rate: Number(line.rate), taxPercent: Number(line.taxPercent), discountPercent: Number(line.discountPercent), expectedDate: line.expectedDate?.toISOString().slice(0, 10) ?? "", total: Number(line.lineTotal) })),
       total: order.lines.reduce((sum, line) => sum + Number(line.lineTotal), 0)
     });
   } catch (error) {
@@ -384,13 +444,47 @@ app.post("/api/purchases", async (req, res) => {
         supplierId = supplier.id;
       }
 
+      if (parsed.data.supplierSiteId) {
+        const site = await tx.supplierSite.findFirst({ where: { id: parsed.data.supplierSiteId, supplierId, companyId: company.id, isActive: true }, select: { id: true } });
+        if (!site) throw new Error("Select an active site belonging to the chosen supplier.");
+      }
+      if (parsed.data.warehouseId) {
+        const warehouse = await tx.warehouse.findFirst({ where: { id: parsed.data.warehouseId, companyId: company.id }, select: { id: true } });
+        if (!warehouse) throw new Error("Select a warehouse belonging to this company.");
+      }
+
       return tx.purchaseOrder.create({
         data: {
           companyId: company.id,
           supplierId,
+          supplierSiteId: parsed.data.supplierSiteId || null,
+          warehouseId: parsed.data.warehouseId || null,
           poNumber: parsed.data.poNumber,
           orderDate: new Date(`${parsed.data.orderDate}T00:00:00.000Z`),
+          expectedDate: parsed.data.expectedDate ? new Date(`${parsed.data.expectedDate}T00:00:00.000Z`) : null,
           status: parsed.data.status,
+          buyerName: parsed.data.buyerName || null,
+          vendorReference: parsed.data.vendorReference || null,
+          currencyCode: parsed.data.currencyCode.toUpperCase(),
+          paymentTerms: parsed.data.paymentTerms || null,
+          deliveryTerms: parsed.data.deliveryTerms || null,
+          shippingMethod: parsed.data.shippingMethod || null,
+          shipToName: parsed.data.shipToName || null,
+          shipToContact: parsed.data.shipToContact || null,
+          shipToPhone: parsed.data.shipToPhone || null,
+          shipToAddress: parsed.data.shipToAddress || null,
+          shipToCity: parsed.data.shipToCity || null,
+          shipToState: parsed.data.shipToState || null,
+          shipToPostalCode: parsed.data.shipToPostalCode || null,
+          shipToCountry: parsed.data.shipToCountry || null,
+          billToName: parsed.data.billToName || null,
+          billToGstin: parsed.data.billToGstin || null,
+          billToEmail: parsed.data.billToEmail || null,
+          billToAddress: parsed.data.billToAddress || null,
+          billToCity: parsed.data.billToCity || null,
+          billToState: parsed.data.billToState || null,
+          billToPostalCode: parsed.data.billToPostalCode || null,
+          billToCountry: parsed.data.billToCountry || null,
           notes: parsed.data.notes || null,
           lines: {
             create: parsed.data.lines.map((line) => ({
@@ -398,7 +492,9 @@ app.post("/api/purchases", async (req, res) => {
               quantity: line.quantity,
               rate: line.rate,
               taxPercent: line.taxPercent,
-              lineTotal: Math.round((line.quantity * line.rate * (1 + line.taxPercent / 100) + Number.EPSILON) * 100) / 100
+              discountPercent: line.discountPercent,
+              expectedDate: line.expectedDate ? new Date(`${line.expectedDate}T00:00:00.000Z`) : null,
+              lineTotal: Math.round((line.quantity * line.rate * (1 - line.discountPercent / 100) * (1 + line.taxPercent / 100) + Number.EPSILON) * 100) / 100
             }))
           }
         },
@@ -419,9 +515,8 @@ app.post("/api/purchases", async (req, res) => {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
       return res.status(409).json({ error: "This purchase order number already exists for the company." });
     }
-    const message = error instanceof Error && error.message === "Select an active supplier for this company."
-      ? error.message
-      : errorMessage(error);
+    const message = error instanceof Error && ["Select an active supplier for this company.", "Select an active site belonging to the chosen supplier.", "Select a warehouse belonging to this company."].includes(error.message)
+      ? error.message : errorMessage(error);
     res.status(400).json({ error: message });
   }
 });
@@ -453,13 +548,47 @@ app.put("/api/purchases/:id", async (req, res) => {
         supplierId = supplier.id;
       }
 
+      if (parsed.data.supplierSiteId) {
+        const site = await tx.supplierSite.findFirst({ where: { id: parsed.data.supplierSiteId, supplierId, companyId: company.id, isActive: true }, select: { id: true } });
+        if (!site) throw new Error("Select an active site belonging to the chosen supplier.");
+      }
+      if (parsed.data.warehouseId) {
+        const warehouse = await tx.warehouse.findFirst({ where: { id: parsed.data.warehouseId, companyId: company.id }, select: { id: true } });
+        if (!warehouse) throw new Error("Select a warehouse belonging to this company.");
+      }
+
       return tx.purchaseOrder.update({
         where: { id: existingOrder.id },
         data: {
           supplierId,
+          supplierSiteId: parsed.data.supplierSiteId || null,
+          warehouseId: parsed.data.warehouseId || null,
           poNumber: parsed.data.poNumber,
           orderDate: new Date(`${parsed.data.orderDate}T00:00:00.000Z`),
+          expectedDate: parsed.data.expectedDate ? new Date(`${parsed.data.expectedDate}T00:00:00.000Z`) : null,
           status: parsed.data.status,
+          buyerName: parsed.data.buyerName || null,
+          vendorReference: parsed.data.vendorReference || null,
+          currencyCode: parsed.data.currencyCode.toUpperCase(),
+          paymentTerms: parsed.data.paymentTerms || null,
+          deliveryTerms: parsed.data.deliveryTerms || null,
+          shippingMethod: parsed.data.shippingMethod || null,
+          shipToName: parsed.data.shipToName || null,
+          shipToContact: parsed.data.shipToContact || null,
+          shipToPhone: parsed.data.shipToPhone || null,
+          shipToAddress: parsed.data.shipToAddress || null,
+          shipToCity: parsed.data.shipToCity || null,
+          shipToState: parsed.data.shipToState || null,
+          shipToPostalCode: parsed.data.shipToPostalCode || null,
+          shipToCountry: parsed.data.shipToCountry || null,
+          billToName: parsed.data.billToName || null,
+          billToGstin: parsed.data.billToGstin || null,
+          billToEmail: parsed.data.billToEmail || null,
+          billToAddress: parsed.data.billToAddress || null,
+          billToCity: parsed.data.billToCity || null,
+          billToState: parsed.data.billToState || null,
+          billToPostalCode: parsed.data.billToPostalCode || null,
+          billToCountry: parsed.data.billToCountry || null,
           notes: parsed.data.notes || null,
           lines: {
             deleteMany: {},
@@ -468,7 +597,9 @@ app.put("/api/purchases/:id", async (req, res) => {
               quantity: line.quantity,
               rate: line.rate,
               taxPercent: line.taxPercent,
-              lineTotal: Math.round((line.quantity * line.rate * (1 + line.taxPercent / 100) + Number.EPSILON) * 100) / 100
+              discountPercent: line.discountPercent,
+              expectedDate: line.expectedDate ? new Date(`${line.expectedDate}T00:00:00.000Z`) : null,
+              lineTotal: Math.round((line.quantity * line.rate * (1 - line.discountPercent / 100) * (1 + line.taxPercent / 100) + Number.EPSILON) * 100) / 100
             }))
           }
         },
@@ -489,9 +620,8 @@ app.put("/api/purchases/:id", async (req, res) => {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
       return res.status(409).json({ error: "This purchase order number already exists for the company." });
     }
-    const message = error instanceof Error && error.message === "Select an active supplier for this company."
-      ? error.message
-      : errorMessage(error);
+    const message = error instanceof Error && ["Select an active supplier for this company.", "Select an active site belonging to the chosen supplier.", "Select a warehouse belonging to this company."].includes(error.message)
+      ? error.message : errorMessage(error);
     res.status(400).json({ error: message });
   }
 });

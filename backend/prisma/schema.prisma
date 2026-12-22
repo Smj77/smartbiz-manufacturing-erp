@@ -10,6 +10,7 @@ datasource db {
 model Company {
   id        String   @id @default(uuid()) @db.Uuid
   name      String   @db.VarChar(160)
+  address   String?
   gstin     String?  @db.VarChar(15)
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
   users     User[]
@@ -21,6 +22,7 @@ model Company {
   salesOrders SalesOrder[]
   customers Customer[]
   customerSites CustomerSite[]
+  warehouses Warehouse[]
   @@map("companies")
 }
 
@@ -108,6 +110,7 @@ model SupplierSite {
   createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz
   company       Company  @relation(fields: [companyId], references: [id])
   supplier      Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  purchaseOrders PurchaseOrder[]
 
   @@unique([supplierId, siteCode])
   @@index([companyId, supplierId])
@@ -115,17 +118,44 @@ model SupplierSite {
 }
 
 model PurchaseOrder {
-  id        String   @id @default(uuid()) @db.Uuid
-  companyId String   @map("company_id") @db.Uuid
-  supplierId String  @map("supplier_id") @db.Uuid
-  poNumber  String   @map("po_number") @db.VarChar(40)
-  orderDate DateTime @default(now()) @map("order_date") @db.Date
-  status    String   @default("DRAFT") @db.VarChar(20)
-  notes     String?
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
-  company   Company  @relation(fields: [companyId], references: [id])
-  supplier  Supplier @relation(fields: [supplierId], references: [id])
-  lines     PurchaseOrderLine[]
+  id               String   @id @default(uuid()) @db.Uuid
+  companyId        String   @map("company_id") @db.Uuid
+  supplierId       String   @map("supplier_id") @db.Uuid
+  supplierSiteId   String?  @map("supplier_site_id") @db.Uuid
+  warehouseId      String?  @map("warehouse_id") @db.Uuid
+  poNumber         String   @map("po_number") @db.VarChar(40)
+  orderDate        DateTime @default(now()) @map("order_date") @db.Date
+  expectedDate     DateTime? @map("expected_date") @db.Date
+  status           String   @default("DRAFT") @db.VarChar(20)
+  buyerName        String?  @map("buyer_name") @db.VarChar(120)
+  vendorReference  String?  @map("vendor_reference") @db.VarChar(80)
+  currencyCode     String   @default("INR") @map("currency_code") @db.Char(3)
+  paymentTerms     String?  @map("payment_terms") @db.VarChar(80)
+  deliveryTerms    String?  @map("delivery_terms") @db.VarChar(80)
+  shippingMethod   String?  @map("shipping_method") @db.VarChar(80)
+  shipToName       String?  @map("ship_to_name") @db.VarChar(160)
+  shipToContact    String?  @map("ship_to_contact") @db.VarChar(120)
+  shipToPhone      String?  @map("ship_to_phone") @db.VarChar(30)
+  shipToAddress    String?  @map("ship_to_address")
+  shipToCity       String?  @map("ship_to_city") @db.VarChar(80)
+  shipToState      String?  @map("ship_to_state") @db.VarChar(80)
+  shipToPostalCode String?  @map("ship_to_postal_code") @db.VarChar(12)
+  shipToCountry    String?  @map("ship_to_country") @db.VarChar(80)
+  billToName       String?  @map("bill_to_name") @db.VarChar(160)
+  billToGstin      String?  @map("bill_to_gstin") @db.VarChar(15)
+  billToEmail      String?  @map("bill_to_email") @db.VarChar(160)
+  billToAddress    String?  @map("bill_to_address")
+  billToCity       String?  @map("bill_to_city") @db.VarChar(80)
+  billToState      String?  @map("bill_to_state") @db.VarChar(80)
+  billToPostalCode String?  @map("bill_to_postal_code") @db.VarChar(12)
+  billToCountry    String?  @map("bill_to_country") @db.VarChar(80)
+  notes            String?
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz
+  company          Company  @relation(fields: [companyId], references: [id])
+  supplier         Supplier @relation(fields: [supplierId], references: [id])
+  supplierSite     SupplierSite? @relation(fields: [supplierSiteId], references: [id], onDelete: SetNull)
+  warehouse        Warehouse? @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+  lines            PurchaseOrderLine[]
 
   @@unique([companyId, poNumber])
   @@map("purchase_orders")
@@ -138,11 +168,26 @@ model PurchaseOrderLine {
   quantity        Decimal       @db.Decimal(18, 3)
   rate            Decimal       @db.Decimal(18, 4)
   taxPercent      Decimal       @default(0) @map("tax_percent") @db.Decimal(6, 3)
+  discountPercent Decimal       @default(0) @map("discount_percent") @db.Decimal(6, 3)
+  expectedDate    DateTime?     @map("expected_date") @db.Date
   lineTotal       Decimal       @map("line_total") @db.Decimal(18, 2)
   purchaseOrder   PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
   item            Item          @relation(fields: [itemId], references: [id])
 
   @@map("purchase_order_lines")
+}
+
+model Warehouse {
+  id        String   @id @default(uuid()) @db.Uuid
+  companyId String   @map("company_id") @db.Uuid
+  name      String   @db.VarChar(100)
+  location  String?
+  isDefault Boolean  @default(false) @map("is_default")
+  company   Company  @relation(fields: [companyId], references: [id])
+  purchaseOrders PurchaseOrder[]
+
+  @@unique([companyId, name])
+  @@map("warehouses")
 }
 
 model Customer {

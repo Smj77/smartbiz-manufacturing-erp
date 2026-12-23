@@ -1,3 +1,5 @@
+import {assignment,checkDraft,allocatePurchase} from "./projects/ledger";
+import {Problem} from "./projects/business";
 import { projects } from "./projects/routes";
 import { documents } from "./documents/routes";
 import { allocate } from "./documents/config";
@@ -151,6 +153,7 @@ const itemInput = z.object({
 const optionalEmail = z.preprocess((value) => value === "" ? undefined : value, z.string().trim().email().max(160).optional());
 
 const purchaseOrderInput = z.object({
+ requestKey:z.string().uuid().optional(),
   poNumber: z.string().trim().max(40).optional(),
   orderDate: z.string().date(),
   status: z.enum(["DRAFT", "ORDERED"]),
@@ -183,6 +186,7 @@ const purchaseOrderInput = z.object({
   billToCountry: z.string().trim().max(80).optional(),
   notes: z.string().trim().max(2000).optional(),
   lines: z.array(z.object({
+    id:z.string().uuid().optional(),allocations:assignment.array().max(10).optional(),
     itemId: z.string().uuid(),
     quantity: z.number().finite().positive().max(999999999999),
     rate: z.number().finite().min(0).max(999999999999),
@@ -496,6 +500,10 @@ app.get("/api/purchases/:id", requirePermission("Purchase", "view"), async (req,
       include: { supplier: true, supplierSite: true, warehouse: true, lines: { include: { item: { include: { unit: true } } } } }
     });
     if (!order) return res.status(404).json({ error: "Purchase order not found." });
+    const splits=await prisma.projectPurchaseSplit.findMany({where:{companyId:company.id,lineId:{in:order.lines.map(l=>l.id)}}});
+    const allowed=req.smartbizAuth!.permissions;
+    const allowedProjects=splits.length&&allowed.has("Projects:view")&&allowed.has("Projects:finance")&&allowed.has("ProjectCosts:view")?await prisma.project.findMany({where:{companyId:company.id,...allowed.has("Projects:all")?{}:{members:{some:{userId:req.smartbizAuth!.userId}}}},select:{id:true}}):[];
+    function coding(id:string){const stored=splits.find(s=>s.lineId===id);if(!stored)return {};const allocations=assignment.array().parse(stored.allocations);return allocations.every(x=>allowedProjects.some(p=>p.id===x.projectId))?{allocations}:{restricted:true}}
     res.json({
       id: order.id,
       number: order.poNumber,
@@ -531,7 +539,7 @@ app.get("/api/purchases/:id", requirePermission("Purchase", "view"), async (req,
       warehouseName: order.warehouse?.name ?? "",
       supplierSiteName: order.supplierSite?.siteName ?? "",
       notes: order.notes ?? "",
-      lines: order.lines.map((line) => ({ itemId: line.itemId, code: line.item.itemCode, name: line.item.name, unit: line.item.unit.code, quantity: Number(line.quantity), rate: Number(line.rate), taxPercent: Number(line.taxPercent), discountPercent: Number(line.discountPercent), expectedDate: line.expectedDate?.toISOString().slice(0, 10) ?? "", total: Number(line.lineTotal) })),
+      lines: order.lines.map((line) => ({ id:line.id,...coding(line.id), itemId: line.itemId, code: line.item.itemCode, name: line.item.name, unit: line.item.unit.code, quantity: Number(line.quantity), rate: Number(line.rate), taxPercent: Number(line.taxPercent), discountPercent: Number(line.discountPercent), expectedDate: line.expectedDate?.toISOString().slice(0, 10) ?? "", total: Number(line.lineTotal) })),
       total: order.lines.reduce((sum, line) => sum + Number(line.lineTotal), 0)
     });
   } catch (error) {
@@ -571,7 +579,7 @@ app.post("/api/purchases", requirePermission("Purchase", "create"), async (req, 
         if (!warehouse) throw new Error("Select a warehouse belonging to this company.");
       }
 
-      return tx.purchaseOrder.create({
+      const saved=await tx.purchaseOrder.create({
         data: {
           companyId: company.id,
           supplierId,
@@ -618,10 +626,12 @@ app.post("/api/purchases", requirePermission("Purchase", "create"), async (req, 
         },
         include: { supplier: true, lines: { include: { item: true } } }
       });
-    });
+      const warning=await allocatePurchase(tx,req.smartbizAuth!,saved,parsed.data.lines,parsed.data.requestKey);
+      return {...saved,warning};
+    },{timeout:20000});
 
     res.status(201).json({
-      id: order.id,
+      id: order.id, warning:order.warning,
       number: order.poNumber,
       supplier: order.supplier.name,
       date: order.orderDate.toISOString().slice(0, 10),
@@ -630,6 +640,7 @@ app.post("/api/purchases", requirePermission("Purchase", "create"), async (req, 
       total: order.lines.reduce((sum, line) => sum + Number(line.lineTotal), 0)
     });
   } catch (error) {
+    if(error instanceof Problem)return res.status(error.status).json({error:error.message});
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
       return res.status(409).json({ error: "This purchase order number already exists for the company." });
     }
@@ -655,6 +666,7 @@ app.put("/api/purchases/:id", requirePermission("Purchase", "edit"), async (req,
     if (companyItems.length !== requestedIds.length) return res.status(400).json({ error: "One or more selected items are unavailable for this company." });
 
     const order = await prisma.$transaction(async (tx) => {
+      await checkDraft(tx,req.smartbizAuth!,existingOrder.id,parsed.data.lines);
       let supplierId = parsed.data.supplierId;
       if (supplierId) {
         const supplier = await tx.supplier.findFirst({ where: { id: supplierId, companyId: company.id, isActive: true }, select: { id: true } });
@@ -675,7 +687,7 @@ app.put("/api/purchases/:id", requirePermission("Purchase", "edit"), async (req,
         if (!warehouse) throw new Error("Select a warehouse belonging to this company.");
       }
 
-      return tx.purchaseOrder.update({
+      const saved=await tx.purchaseOrder.update({
         where: { id: existingOrder.id, companyId: company.id, status: "DRAFT" },
         data: {
           supplierId,
@@ -711,6 +723,7 @@ app.put("/api/purchases/:id", requirePermission("Purchase", "edit"), async (req,
           lines: {
             deleteMany: {},
             create: parsed.data.lines.map((line) => ({
+              id:line.id,
               itemId: line.itemId,
               quantity: line.quantity,
               rate: line.rate,
@@ -723,10 +736,12 @@ app.put("/api/purchases/:id", requirePermission("Purchase", "edit"), async (req,
         },
         include: { supplier: true, lines: { include: { item: true } } }
       });
-    });
+      const warning=await allocatePurchase(tx,req.smartbizAuth!,saved,parsed.data.lines,parsed.data.requestKey);
+      return {...saved,warning};
+    },{timeout:20000});
 
     res.json({
-      id: order.id,
+      id: order.id, warning:order.warning,
       number: order.poNumber,
       supplier: order.supplier.name,
       date: order.orderDate.toISOString().slice(0, 10),
@@ -735,6 +750,7 @@ app.put("/api/purchases/:id", requirePermission("Purchase", "edit"), async (req,
       total: order.lines.reduce((sum, line) => sum + Number(line.lineTotal), 0)
     });
   } catch (error) {
+    if(error instanceof Problem)return res.status(error.status).json({error:error.message});
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
       return res.status(409).json({ error: "This purchase order number already exists for the company." });
     }

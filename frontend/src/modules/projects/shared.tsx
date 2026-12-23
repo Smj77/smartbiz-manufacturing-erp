@@ -21,6 +21,7 @@ export type Rule = {
   separate: boolean;
 };
 export type Config = {
+ budgetControl:string;warningPercent:number;
   types: string[];
   departments: string[];
   priorities: string[];

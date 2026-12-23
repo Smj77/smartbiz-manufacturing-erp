@@ -1,3 +1,4 @@
+import {PurchaseAllocation,type Allocation} from "./modules/projects/PurchaseAllocation";
 import {ProjectModule} from "./modules/projects/ProjectModule";
 import AccountTreeOutlinedIcon from "@mui/icons-material/AccountTreeOutlined";
 import {DocumentActions} from "./components/documents/DocumentActions";
@@ -46,8 +47,8 @@ type SupplierSiteOption = { id: string; siteCode: string; siteName: string; isPr
 type Supplier = { id: string; name: string; sites?: SupplierSiteOption[] };
 type WarehouseOption = { id: string; name: string; location: string | null; isDefault: boolean };
 type PurchaseOrder = { id: string; number: string; supplier: string; date: string; status: string; lineCount: number; total: number; currencyCode?: string };
-type PurchaseOrderDetail = { id: string; number: string; supplierId: string; supplierSiteId: string; date: string; expectedDate: string; status: string; buyerName: string; vendorReference: string; currencyCode: string; paymentTerms: string; deliveryTerms: string; shippingMethod: string; warehouseId: string; shipToName: string; shipToContact: string; shipToPhone: string; shipToAddress: string; shipToCity: string; shipToState: string; shipToPostalCode: string; shipToCountry: string; billToName: string; billToGstin: string; billToEmail: string; billToAddress: string; billToCity: string; billToState: string; billToPostalCode: string; billToCountry: string; notes: string; lines: Array<{ itemId: string; quantity: number; rate: number; taxPercent: number; discountPercent: number; expectedDate: string }> };
-type PurchaseLine = { itemId: string; quantity: string; rate: string; taxPercent: string; discountPercent?: string; expectedDate?: string };
+type PurchaseOrderDetail = { id: string; number: string; supplierId: string; supplierSiteId: string; date: string; expectedDate: string; status: string; buyerName: string; vendorReference: string; currencyCode: string; paymentTerms: string; deliveryTerms: string; shippingMethod: string; warehouseId: string; shipToName: string; shipToContact: string; shipToPhone: string; shipToAddress: string; shipToCity: string; shipToState: string; shipToPostalCode: string; shipToCountry: string; billToName: string; billToGstin: string; billToEmail: string; billToAddress: string; billToCity: string; billToState: string; billToPostalCode: string; billToCountry: string; notes: string; lines: Array<{ id?:string;allocations?:Allocation[];restricted?:boolean;itemId: string; quantity: number; rate: number; taxPercent: number; discountPercent: number; expectedDate: string }> };
+type PurchaseLine = {id?:string;allocations?:Allocation[];restricted?:boolean; itemId: string; quantity: string; rate: string; taxPercent: string; discountPercent?: string; expectedDate?: string };
 type SalesOrder = { id: string; number: string; customer: string; date: string; status: string; lineCount: number; total: number };
 type SalesOrderDetail = { id: string; number: string; customerId: string; date: string; status: string; notes: string; lines: Array<{ itemId: string; quantity: number; rate: number; taxPercent: number }> };
 type SalesItem = PurchaseItem & { sellingPrice: number };
@@ -140,6 +141,8 @@ export default function App() {
   const [purchaseCompany, setPurchaseCompany] = useState({ name: "", address: "", gstin: "" });
   const [purchasesError, setPurchasesError] = useState("");
   const [purchaseSaving, setPurchaseSaving] = useState(false);
+  const [purchaseKey, setPurchaseKey]=useState("");
+  const [purchaseWarning,setPurchaseWarning]=useState("");
   const [purchaseError, setPurchaseError] = useState("");
   const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
   const [purchaseForm, setPurchaseForm] = useState({ number: "", date: localDate(), expectedDate: "", status: "DRAFT", supplierId: "new", newSupplierName: "", supplierSiteId: "", warehouseId: "", buyerName: "", vendorReference: "", currencyCode: "INR", paymentTerms: "Net 30", deliveryTerms: "", shippingMethod: "", shipToName: "", shipToContact: "", shipToPhone: "", shipToAddress: "", shipToCity: "", shipToState: "", shipToPostalCode: "", shipToCountry: "India", billToName: "", billToGstin: "", billToEmail: "", billToAddress: "", billToCity: "", billToState: "", billToPostalCode: "", billToCountry: "India", notes: "" });
@@ -304,6 +307,7 @@ export default function App() {
   };
 
   const startPurchaseOrder = () => {
+    setPurchaseKey(crypto.randomUUID());setPurchaseWarning("");
     setEditingOrderId(null);
     setPurchaseTab(0);
     setPurchaseForm({ number: "", date: localDate(), expectedDate: "", status: "DRAFT", supplierId: "new", newSupplierName: "", supplierSiteId: "", warehouseId: purchaseWarehouses.find((warehouse) => warehouse.isDefault)?.id ?? "", buyerName: "", vendorReference: "", currencyCode: "INR", paymentTerms: "Net 30", deliveryTerms: "", shippingMethod: "", shipToName: "", shipToContact: "", shipToPhone: "", shipToAddress: "", shipToCity: "", shipToState: "", shipToPostalCode: "", shipToCountry: "India", billToName: purchaseCompany.name, billToGstin: purchaseCompany.gstin, billToEmail: "", billToAddress: purchaseCompany.address, billToCity: "", billToState: "", billToPostalCode: "", billToCountry: "India", notes: "" });
@@ -320,9 +324,10 @@ export default function App() {
       if (!response.ok) throw new Error(result.error ?? "Could not load the purchase order.");
       const order = result as PurchaseOrderDetail;
       setPurchaseTab(0);
+      setPurchaseKey(crypto.randomUUID());setPurchaseWarning("");
       setEditingOrderId(order.id);
       setPurchaseForm({ number: order.number, date: order.date, expectedDate: order.expectedDate, status: order.status, supplierId: order.supplierId, newSupplierName: "", supplierSiteId: order.supplierSiteId, warehouseId: order.warehouseId, buyerName: order.buyerName, vendorReference: order.vendorReference, currencyCode: order.currencyCode || "INR", paymentTerms: order.paymentTerms, deliveryTerms: order.deliveryTerms, shippingMethod: order.shippingMethod, shipToName: order.shipToName, shipToContact: order.shipToContact, shipToPhone: order.shipToPhone, shipToAddress: order.shipToAddress, shipToCity: order.shipToCity, shipToState: order.shipToState, shipToPostalCode: order.shipToPostalCode, shipToCountry: order.shipToCountry, billToName: order.billToName, billToGstin: order.billToGstin, billToEmail: order.billToEmail, billToAddress: order.billToAddress, billToCity: order.billToCity, billToState: order.billToState, billToPostalCode: order.billToPostalCode, billToCountry: order.billToCountry, notes: order.notes });
-      setPurchaseLines(order.lines.map((line) => ({ itemId: line.itemId, quantity: String(line.quantity), rate: String(line.rate), taxPercent: String(line.taxPercent), discountPercent: String(line.discountPercent), expectedDate: line.expectedDate })));
+      setPurchaseLines(order.lines.map((line) => ({ id:line.id,allocations:line.allocations,restricted:line.restricted,itemId: line.itemId, quantity: String(line.quantity), rate: String(line.rate), taxPercent: String(line.taxPercent), discountPercent: String(line.discountPercent), expectedDate: line.expectedDate })));
       setPage(order.status === "DRAFT" ? "Edit Purchase Order" : "View Purchase Order");
     } catch (error) {
       setPurchaseError(error instanceof Error ? error.message : "Could not load the purchase order.");
@@ -338,7 +343,7 @@ export default function App() {
         method: editingOrderId ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          poNumber: purchaseForm.number,
+          poNumber: purchaseForm.number,requestKey:purchaseKey,
           orderDate: purchaseForm.date,
           status: purchaseForm.status,
           supplierId: purchaseForm.supplierId === "new" ? undefined : purchaseForm.supplierId,
@@ -369,11 +374,12 @@ export default function App() {
           billToPostalCode: purchaseForm.billToPostalCode,
           billToCountry: purchaseForm.billToCountry,
           notes: purchaseForm.notes,
-          lines: purchaseLines.map((line) => ({ itemId: line.itemId, quantity: Number(line.quantity), rate: Number(line.rate), taxPercent: Number(line.taxPercent), discountPercent: Number(line.discountPercent || 0), expectedDate: line.expectedDate || undefined }))
+          lines: purchaseLines.map((line) => ({ id:line.id,allocations:line.allocations,itemId: line.itemId, quantity: Number(line.quantity), rate: Number(line.rate), taxPercent: Number(line.taxPercent), discountPercent: Number(line.discountPercent || 0), expectedDate: line.expectedDate || undefined }))
         })
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Could not save the purchase order.");
+      setPurchaseWarning(result.warning||"");
       await loadPurchases();
       setEditingOrderId(null);
       setPage("Purchases");
@@ -621,7 +627,7 @@ export default function App() {
           </CardContent>
         </Card>
       </>}
-      {page==="Project Management"&&session.permissions?.includes("Projects:view")&&<ProjectModule key={projectLink} linked={projectLink} permissions={session.permissions} onDirty={setProjectDirty}/>}
+      {page==="Project Management"&&session.permissions?.includes("Projects:view")&&<ProjectModule openPO={editPurchaseOrder} key={projectLink} linked={projectLink} permissions={session.permissions} onDirty={setProjectDirty}/>}
       {page === "Settings" && <SettingsPage permissions={session.permissions??[]} />}
       {page === "Items" && <Card variant="outlined"><CardContent>
         <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}><Typography variant="h6" fontWeight={700}>Item master</Typography><Chip label="Database" size="small" color="primary" variant="outlined" /></Stack>
@@ -739,6 +745,7 @@ export default function App() {
       </CardContent></Card>}
 
       {page === "Purchases" && <Card variant="outlined"><CardContent>
+      {purchaseWarning&&<Alert severity="warning" onClose={()=>setPurchaseWarning("")}>{purchaseWarning}</Alert>}
         <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}><Typography variant="h6" fontWeight={700}>Purchase orders</Typography><Chip label={`${orders.length} orders`} size="small" color="primary" variant="outlined" /></Stack>
         {purchasesError && <Alert severity="error" sx={{ mb: 2 }}>{purchasesError}</Alert>}
         <Table size="small"><TableHead><TableRow>{["PO number", "Order date", "Supplier", "Lines", "Total", "Status", "Action"].map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>
@@ -809,7 +816,9 @@ export default function App() {
             <TextField label="Required date" type="date" value={line.expectedDate ?? ""} onChange={(e) => setPurchaseLines(purchaseLines.map((current, i) => i === index ? { ...current, expectedDate: e.target.value } : current))} disabled={page === "View Purchase Order"} InputLabelProps={{ shrink: true }} />
             <Box sx={{ px: 1 }}><Typography variant="caption" color="text.secondary">Line total</Typography><Typography fontWeight={700}>{formatMoney(lineTotal(line), purchaseForm.currencyCode)}</Typography></Box>
             {page !== "View Purchase Order" && <IconButton aria-label="Remove line" disabled={purchaseLines.length === 1} onClick={() => setPurchaseLines(purchaseLines.filter((_, i) => i !== index))}><DeleteOutlineIcon /></IconButton>}
-          </Box></CardContent></Card>)}</Stack>
+          </Box>
+            {session.permissions?.includes("ProjectCosts:view")&&session.permissions.includes("Projects:finance")&&<PurchaseAllocation value={line.allocations??[]} quantity={line.quantity} currency={purchaseForm.currencyCode} restricted={line.restricted} readonly={page==="View Purchase Order"||!session.permissions.includes("ProjectCosts:create")} update={allocations=>setPurchaseLines(purchaseLines.map((v,j)=>index===j?{...v,allocations}:v))}/>}
+          </CardContent></Card>)}</Stack>
           </>}
           {purchaseTab === 1 && <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "repeat(2, 1fr)" }, gap: 2, py: 1 }}>
             <TextField label="Ship-to name / organization" value={purchaseForm.shipToName} onChange={(e) => setPurchaseForm({ ...purchaseForm, shipToName: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 160 }} />

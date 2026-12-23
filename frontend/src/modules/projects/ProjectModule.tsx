@@ -1,4 +1,5 @@
-﻿import { useState, useEffect } from "react";
+import { Planning } from "./Planning";
+import { useState, useEffect } from "react";
 import {
   Alert,
   Box,
@@ -25,7 +26,7 @@ import { Options, call, choices, field, grid, money, userChoices, Report } from 
 import { Configuration } from "./Configuration";
 import { Wizard, type RecordData } from "./Wizard";
 
-type Props = { linked?: string; permissions: string[]; settings?: boolean; onDirty?: (b: boolean) => void };
+type Props = { openPO?:(id:string)=>void;linked?: string; permissions: string[]; settings?: boolean; onDirty?: (b: boolean) => void };
 type Row = {
   id: string;
   code?: string;
@@ -173,13 +174,15 @@ type Master = Row & {
     details: { reason?: string; status?: string };
   }[];
 };
-function MasterView({
+function MasterView({openPO,
+  permissions,
   row,
   o,
   back,
   refresh,
 }: {
-  row: Master;
+  permissions: string[];
+  openPO:(id:string)=>void;row: Master;
   o: Options;
   back: () => void;
   refresh: () => void;
@@ -199,99 +202,102 @@ function MasterView({
         </Typography>
         <Chip label={row.status} />
       </Stack>
-      <Box sx={grid}>
-        {Object.entries({
-          Proposal: row.source + " · Rev " + row.revision,
-          Type: row.type,
-          Department: row.department,
-          Manager: name(row.manager),
-          Sponsor: name(row.sponsor),
-          Priority: row.priority,
-          Customer: row.customerName,
-          Billing: row.billing,
-          Location: row.location,
-          Investment: row.investment && money(row.investment, row.currency!),
-          Planned: row.plannedStart.slice(0, 10) + " to " + row.plannedEnd.slice(0, 10),
-          Actual: row.actualStart ? row.actualStart.slice(0, 10) + (row.actualEnd ? " to " + row.actualEnd.slice(0, 10) : "") : "",
-          Overview: row.overview,
-          Objectives: row.objectives,
-          Scope: row.scope,
-          Deliverables: row.deliverables,
-        }).map(
-          ([k, v]) =>
-            v &&
-             (
-              <Box key={k}>
-                <Typography variant="caption">{k}</Typography>
-                <Typography sx={{ whiteSpace: "pre-line", overflowWrap: "anywhere" }}>{v}</Typography>
-              </Box>
-            ),
+      <Planning openPO={openPO} row={row} o={o} permissions={permissions} refresh={refresh}>
+        <Box sx={grid}>
+          {Object.entries({
+            Proposal: row.source + " · Rev " + row.revision,
+            Type: row.type,
+            Department: row.department,
+            Manager: name(row.manager),
+            Sponsor: name(row.sponsor),
+            Priority: row.priority,
+            Customer: row.customerName,
+            Billing: row.billing,
+            Location: row.location,
+            Investment: row.investment && money(row.investment, row.currency!),
+            Planned: row.plannedStart.slice(0, 10) + " to " + row.plannedEnd.slice(0, 10),
+            Actual: row.actualStart
+              ? row.actualStart.slice(0, 10) + (row.actualEnd ? " to " + row.actualEnd.slice(0, 10) : "")
+              : "",
+            Overview: row.overview,
+            Objectives: row.objectives,
+            Scope: row.scope,
+            Deliverables: row.deliverables,
+          }).map(
+            ([k, v]) =>
+              v && (
+                <Box key={k}>
+                  <Typography variant="caption">{k}</Typography>
+                  <Typography sx={{ whiteSpace: "pre-line", overflowWrap: "anywhere" }}>{v}</Typography>
+                </Box>
+              ),
+          )}
+        </Box>
+        <Typography variant="h6">Members</Typography>
+        <Box>
+          {o.users
+            .filter((u) => row.manage || ids.includes(u.id))
+            .map((u) => (
+              <FormControlLabel
+                key={u.id}
+                label={u.fullName}
+                control={
+                  <Checkbox
+                    disabled={!row.manage || [row.manager, row.sponsor].includes(u.id)}
+                    checked={ids.includes(u.id)}
+                    onChange={(e) =>
+                      members(e.target.checked ? [...ids, u.id] : ids.filter((id) => id !== u.id))
+                    }
+                  />
+                }
+              />
+            ))}
+        </Box>
+        {row.manage && transitions[row.status] && (
+          <>
+            <Box sx={grid}>
+              {field("Change status", status, set, choices(transitions[row.status]))}
+              {field("Reason for changes", reason, note)}
+            </Box>
+            <Button
+              disabled={busy || !reason.trim()}
+              variant="outlined"
+              onClick={async () => {
+                if (!confirm("Apply the selected status and membership changes?")) return;
+                wait(true);
+                try {
+                  await call("/master/" + row.id, "PATCH", {
+                    version: row.version,
+                    members: ids,
+                    status: status || undefined,
+                    reason,
+                  });
+                  refresh();
+                } catch (e) {
+                  fail((e as Error).message);
+                } finally {
+                  wait(false);
+                }
+              }}
+            >
+              Save changes
+            </Button>
+          </>
         )}
-      </Box>
-      <Typography variant="h6">Members</Typography>
-      <Box>
-        {o.users
-          .filter((u) => row.manage || ids.includes(u.id))
-          .map((u) => (
-            <FormControlLabel
-              key={u.id}
-              label={u.fullName}
-              control={
-                <Checkbox
-                  disabled={!row.manage || [row.manager, row.sponsor].includes(u.id)}
-                  checked={ids.includes(u.id)}
-                  onChange={(e) =>
-                    members(e.target.checked ? [...ids, u.id] : ids.filter((id) => id !== u.id))
-                  }
-                />
-              }
-            />
-          ))}
-      </Box>
-      {row.manage && transitions[row.status] && (
-        <>
-          <Box sx={grid}>
-            {field("Change status", status, set, choices(transitions[row.status]))}
-            {field("Reason for changes", reason, note)}
-          </Box>
-          <Button
-            disabled={busy || !reason.trim()}
-            variant="outlined"
-            onClick={async () => {
-              if (!confirm("Apply the selected status and membership changes?")) return;
-              wait(true);
-              try {
-                await call("/master/" + row.id, "PATCH", {
-                  version: row.version,
-                  members: ids,
-                  status: status || undefined,
-                  reason,
-                });
-                refresh();
-              } catch (e) {
-                fail((e as Error).message);
-              } finally {
-                wait(false);
-              }
-            }}
-          >
-            Save changes
-          </Button>
-        </>
-      )}
-      {error && <Alert severity="error">{error}</Alert>}
-      <Typography variant="h6">Activity history</Typography>
-      {row.activity.map((a) => (
-        <Typography key={a.createdAt}>
-          {new Date(a.createdAt).toLocaleString()} · {name(a.actorUserId)} · {a.action} {a.details?.status}{" "}
-          {a.details?.reason}
-        </Typography>
-      ))}
+        {error && <Alert severity="error">{error}</Alert>}
+        <Typography variant="h6">Activity history</Typography>
+        {row.activity.map((a) => (
+          <Typography key={a.createdAt}>
+            {new Date(a.createdAt).toLocaleString()} · {name(a.actorUserId)} · {a.action} {a.details?.status}{" "}
+            {a.details?.reason}
+          </Typography>
+        ))}
+      </Planning>
     </Stack>
   );
 }
 
-export function ProjectModule({ linked, permissions, settings, onDirty }: Props) {
+export function ProjectModule({ openPO,linked, permissions, settings, onDirty }: Props) {
   const can = (s: string) => permissions.includes("Projects:" + s);
   const [o, options] = useState<Options>(),
     [error, fail] = useState(""),
@@ -303,7 +309,7 @@ export function ProjectModule({ linked, permissions, settings, onDirty }: Props)
   const [result, show] = useState<{ rows: Row[]; total: number }>(),
     [dash, chart] = useState<Dashboard>(),
     [id, select] = useState(linked ?? ""),
-    [record, detail] = useState<Master|RecordData>(),
+    [record, detail] = useState<Master | RecordData>(),
     [dirty, mark] = useState(false);
   const [saved, setSaved] = useState(false);
   const tabs = [
@@ -573,7 +579,8 @@ export function ProjectModule({ linked, permissions, settings, onDirty }: Props)
             id &&
             (record || id === "new") &&
             (record && "members" in record ? (
-              <MasterView
+              <MasterView openPO={openPO!}
+                permissions={permissions}
                 key={record.version}
                 o={o}
                 row={record}

@@ -32,11 +32,12 @@ try {
     });
   if (process.argv[2] === "restore") {
     run("pg_restore", ["--exit-on-error", "--no-owner", "--no-acl", "-d", test, process.argv[3]]);
-    prisma("resolve", "--applied", "0000_smartbiz");
+    if (!sql("SELECT to_regclass('public._prisma_migrations')").includes("_prisma_migrations"))
+      prisma("resolve", "--applied", "0000_smartbiz");
   } else {
     run("psql", ["-Xq", "-v", "ON_ERROR_STOP=1", "-f", "prisma/migrations/0000_smartbiz/migration.sql"]);
     sql(
-      "INSERT INTO companies(name) VALUES ('Fixture A'),('Fixture B'); INSERT INTO roles(company_id,name,is_system) SELECT id,'Company Admin',true FROM companies;",
+      "INSERT INTO document_types(code,title) VALUES ('PO','Purchase Order'),('SO','Sales Order'); INSERT INTO companies(name) VALUES ('Fixture A'),('Fixture B'); INSERT INTO roles(company_id,name,is_system) SELECT id,'Company Admin',true FROM companies;",
     );
     prisma("resolve", "--applied", "0000_smartbiz");
   }

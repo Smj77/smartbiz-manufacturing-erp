@@ -87,6 +87,8 @@ const list = z
   .max(100)
   .refine((a) => new Set(a).size === a.length, "Remove duplicates.");
 export const configuration = z.object({
+ budgetControl:z.enum(["None","Warn","Block","Approval"]).default("Warn"),
+ warningPercent:z.number().min(1).max(100).default(90),
   types: list,
   departments: list,
   priorities: list,

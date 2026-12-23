@@ -34,7 +34,9 @@ export function Configuration({ o, reload }: { o: Options; reload: () => void })
             )}
           </Stack>
         ))}
-        {field("Report header", c.header, (v) => update({ header: v }))}
+        {field("Budget control",c.budgetControl,budgetControl=>update({budgetControl}),choices(["None","Warn","Block","Approval"]))}
+ {field("Warning threshold (%)",String(c.warningPercent),v=>update({warningPercent:Number(v)}),undefined,"number")}
+ {field("Report header", c.header, (v) => update({ header: v }))}
         {field("Report footer", c.footer, (v) => update({ footer: v }))}
         {field("Default annual discount rate (%)", c.discount, (v) => update({ discount: v }))}
         <Typography variant="body2">

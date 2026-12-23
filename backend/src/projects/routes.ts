@@ -1,4 +1,7 @@
-﻿import express, { Request, Response, Router } from "express";
+import {costs} from "./costs";
+import { schedule } from "./schedule";
+import { planning } from "./planning";
+import express, { Request, Response, Router } from "express";
 import { PrismaClient, Prisma, Proposal } from "@prisma/client";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -922,6 +925,44 @@ export function projects(db: PrismaClient) {
             actualEnd: status === "Completed" ? new Date() : null,
           },
         });
+        if (input.status==="Completed"||input.status==="Cancelled"){
+          const scope={companyId,projectId:id};
+          const { _sum }=await tx.projectCost.aggregate({where:scope,_sum:{commitment:true,reserved:true}});
+          check(!(_sum.commitment?.gt(0)||_sum.reserved?.gt(0)),"Resolve open commitments and reservations before ending this project.",409);
+          check(!await tx.costRequest.count({where:{...scope,status:"Pending"}}),"Resolve pending cost requests first.",409);
+        }
+        if (input.status === "Completed" || input.members) {
+          const work = await schedule(tx, { companyId, projectId: id }, false);
+          const open = work.tasks.filter((t) => !t.parent && !["Completed", "Cancelled"].includes(t.status));
+          const outstanding = work.milestones.filter((m) => m.status !== "Accepted");
+          if (input.status === "Completed") {
+            check(
+              !open.length && !outstanding.length,
+              "Complete open tasks and accept outstanding milestones first.",
+              409,
+            );
+            for (const kind of ["Budget", "Schedule"]) {
+              const latest = await tx.planningVersion.findFirst({
+                where: { companyId, projectId: id, kind },
+                orderBy: { version: "desc" },
+              });
+              check(
+                latest?.status !== "Submitted",
+                "Resolve pending budget and schedule submissions first.",
+                409,
+              );
+            }
+          }
+          if (input.members) {
+            const retained = new Set([...input.members, project.manager, project.sponsor]);
+            check(
+              open.every((t) => !t.assignee || retained.has(t.assignee)) &&
+                outstanding.every((m) => retained.has(m.owner)),
+              "Reassign open tasks and milestones before removing members.",
+              409,
+            );
+          }
+        }
         if (input.members) {
           const ids = [...new Set([...input.members, project.manager, project.sponsor])];
           check(
@@ -944,5 +985,11 @@ export function projects(db: PrismaClient) {
       res.json({ ok: true });
     }),
   );
+  const plans = api(planning(db));
+  router.get(["/master/:id/plan", "/master/:id/plan/files/:file"], plans);
+  router.post("/master/:id/plan", express.raw({ type: "application/octet-stream", limit: "5mb" }), plans);
+  const costing=api(costs(db));
+  router.get(["/cost-options","/master/:id/costs"],costing);
+  router.post("/master/:id/costs",costing);
   return router;
 }

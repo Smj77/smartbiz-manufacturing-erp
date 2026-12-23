@@ -38,8 +38,8 @@ export function OrderPanel({ title, children }: { title: string; children: React
   </Card>;
 }
 
-export function MetricCard({ label, value, note, icon, onClick }: { label: string; value: string; note: string; icon: ReactNode; onClick: () => void }) {
-  return <Card variant="outlined" onClick={onClick} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onClick(); } }} tabIndex={0} role="link" sx={{ height: "100%", cursor: "pointer", transition: "border-color .18s ease, transform .18s ease, box-shadow .18s ease", "&:hover": { borderColor: "primary.main", transform: "translateY(-2px)", boxShadow: "0 8px 20px rgba(16, 42, 67, .08)" }, "&:focus-visible": { outline: "3px solid #829AB1", outlineOffset: 2 } }}>
+export function MetricCard({ label, value, note, icon, onClick }: { label: string; value: string; note: string; icon: ReactNode; onClick?: () => void }) {
+  return <Card variant="outlined" onClick={onClick} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onClick?.(); } }} tabIndex={onClick?0:undefined} role={onClick?"link":undefined} sx={{ height: "100%", cursor: onClick?"pointer":"default", transition: "border-color .18s ease, transform .18s ease, box-shadow .18s ease", "&:hover": { borderColor: "primary.main", transform: "translateY(-2px)", boxShadow: "0 8px 20px rgba(16, 42, 67, .08)" }, "&:focus-visible": { outline: "3px solid #829AB1", outlineOffset: 2 } }}>
     <CardContent sx={{ p: 1.75, "&:last-child": { pb: 1.75 } }}>
       <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mb: 2 }}>
         <Typography variant="h6">{label}</Typography>

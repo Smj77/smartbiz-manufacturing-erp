@@ -1,3 +1,4 @@
+import {workforceReady} from "../masters";
 import {costs} from "./costs";
 import { schedule } from "./schedule";
 import { planning } from "./planning";
@@ -338,6 +339,11 @@ export function projects(db: PrismaClient) {
         );
       }
       await db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM companies WHERE id=${companyId}::uuid FOR UPDATE`;
+        if(await workforceReady(tx)){
+          const assigned=await tx.employee.findFirst({where:{companyId,department:{notIn:c.departments}},select:{id:true}});
+          check(!assigned,"Reassign employees before removing their department.",409);
+        }
         const old = await tx.projectConfig.findFirst({ where: { companyId }, orderBy: { version: "desc" } });
         check((old?.version ?? 0) === v, "Configuration changed. Reload settings.", 409);
         await tx.projectConfig.create({ data: { companyId, version: v + 1, data: json(c), actor: userId } });
@@ -426,7 +432,22 @@ export function projects(db: PrismaClient) {
           orderBy: { plannedStart: "asc" },
           take: 5,
         });
-        return res.json({ groups, pending, inbox, funds, overdue, upcoming });
+        const portfolio=await db.project.findMany({where,select:{id:true,currency:true,status:true}});
+        const ids=portfolio.map(p=>p.id);
+        const live=portfolio.filter(p=>["Planned","Active","On Hold"].includes(p.status)).map(p=>p.id);
+        const overdueMilestones=await db.projectMilestone.count({where:{companyId,projectId:{in:live},
+          status:{in:["Open","Awaiting approval"]},target:{lt:new Date(today())}}});
+        const costs=can("finance")&&req.smartbizAuth!.permissions.has("ProjectCosts:view")
+          ?await db.projectCost.groupBy({by:["currency"],where:{companyId,projectId:{in:ids}},_sum:{actual:true,commitment:true}}):[];
+        const budgets=can("finance")&&ids.length?await db.$queryRaw`
+          WITH latest AS (
+            SELECT DISTINCT ON (project_id) project_id,(snapshot->>'total')::numeric AS amount
+            FROM project_plan_versions WHERE company_id=${companyId}::uuid AND project_id IN (${Prisma.join(ids.map(id=>Prisma.sql`${id}::uuid`))})
+            AND kind='Budget' AND status='Approved' ORDER BY project_id,version DESC
+          )
+          SELECT p.currency,sum(l.amount)::text AS total FROM latest l JOIN projects p ON p.id=l.project_id
+          WHERE p.company_id=${companyId}::uuid GROUP BY p.currency`: [];
+        return res.json({ groups, pending, inbox, funds, overdue, upcoming,overdueMilestones,costs,budgets });
       }
       const listing = req.path === "/proposals";
       if (listing) need("finance");

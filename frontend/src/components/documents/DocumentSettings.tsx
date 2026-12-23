@@ -28,8 +28,8 @@ async function request(path: string, init?: RequestInit) {
   if (!response.ok) throw Error(data.error || "Could not load documents.");
   return data;
 }
-export function DocumentSettings() {
-  const [kind, setKind] = useState("PO");
+export function DocumentSettings({enabled}:{enabled:string[]}) {
+  const [kind, setKind] = useState(enabled.includes("procurement")?"PO":"SO");
   return (
     <Stack gap={2}>
       <Typography variant="h6">Document Templates &amp; Numbering</Typography>
@@ -40,8 +40,8 @@ export function DocumentSettings() {
         onChange={(e) => setKind(e.target.value)}
         sx={{ maxWidth: 360 }}
       >
-        <MenuItem value="PO">Purchase Order</MenuItem>
-        <MenuItem value="SO">Sales Order</MenuItem>
+        {enabled.includes("procurement")&&<MenuItem value="PO">Purchase Order</MenuItem>}
+        {enabled.includes("sales")&&<MenuItem value="SO">Sales Order</MenuItem>}
       </TextField>
       <Editor key={kind} kind={kind} />
     </Stack>

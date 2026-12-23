@@ -46,6 +46,7 @@ export function documents(db: PrismaClient) {
           sequence = p.has("DocumentSequences:manage");
         if (!p.has("Settings:view") || !(template || sequence)) return denied(res);
         const k = kinds.parse(req.params.kind);
+        if(!req.smartbizAuth!.enabledModules.includes(k==="PO"?"procurement":"sales"))return denied(res);
         const company = await db.company.findUniqueOrThrow({
           where: { id: c },
           select: {
@@ -62,6 +63,7 @@ export function documents(db: PrismaClient) {
       handle(async (req, res) => {
         const { companyId: c, userId, permissions: p } = req.smartbizAuth!;
         const k = kinds.parse(req.params.kind);
+        if(!req.smartbizAuth!.enabledModules.includes(k==="PO"?"procurement":"sales"))return denied(res);
         const input = changes.parse(req.body);
         if (
           !p.has("Settings:view") ||

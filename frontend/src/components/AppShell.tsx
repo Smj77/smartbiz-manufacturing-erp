@@ -1,73 +1,109 @@
-import { useState, type ReactNode } from "react";
-import {
-  AppBar, Box, Badge, Drawer, IconButton, List, ListItemButton, ListItemIcon,
-  ListItemText, Menu, MenuItem, TextField, Toolbar, Tooltip, Typography
-} from "@mui/material";
-import AccountCircleOutlinedIcon from "@mui/icons-material/AccountCircleOutlined";
-import MenuIcon from "@mui/icons-material/Menu";
-import NotificationsNoneOutlinedIcon from "@mui/icons-material/NotificationsNoneOutlined";
-import SearchRoundedIcon from "@mui/icons-material/SearchRounded";
+import {useEffect,useRef,useState,type ReactNode} from "react";
+import {Snackbar,Box,Badge,Drawer,IconButton,Menu,MenuItem,TextField,Tooltip,Typography,Collapse,ListItemButton,Breadcrumbs,Link,useMediaQuery} from "@mui/material";
+import {FactoryOutlined,WarehouseOutlined,AccountBalanceWalletOutlined,AccountCircleOutlined,NotificationsNoneOutlined,Search,Menu as MenuIcon,ChevronRight,ExpandMore,MenuOpen,DashboardOutlined,Inventory2Outlined,ShoppingCartOutlined,ReceiptLongOutlined,AccountTreeOutlined,AssessmentOutlined,SettingsOutlined,Logout,ViewAgendaOutlined} from "@mui/icons-material";
+import {useNavigate} from "react-router-dom";
+import {visible,type Access,type Screen} from "../navigation/registry";
 
-export type AppNavItem = { label: string; icon: ReactNode };
-export type ShellActivity = { id: string; kind: string; number: string };
-
-type AppShellProps = {
-  page: string; section: string;
-  navItems: AppNavItem[];
-  notifications: ShellActivity[];
-  onOpenActivity: (kind: string, id: string) => void;
-  onNavigate: (page: string) => void;
-  onLogout: () => void;
-  children: ReactNode;
+const icons:Record<string,typeof DashboardOutlined>={production:FactoryOutlined,inventory:WarehouseOutlined,finance:AccountBalanceWalletOutlined,dashboard:DashboardOutlined,masters:Inventory2Outlined,procurement:ShoppingCartOutlined,sales:ReceiptLongOutlined,projects:AccountTreeOutlined,reports:AssessmentOutlined,settings:SettingsOutlined};
+type Props={
+  session:Access & {user:{companyName:string;fullName:string}};
+  screen?:Screen; detail?:string; children:ReactNode;
+  notifications:{id:string;kind:string;number:string}[];
+  onOpenActivity:(kind:string,id:string)=>void; onLogout:()=>void;
 };
-
-export function AppShell({ page, section, navItems, notifications, onOpenActivity, onNavigate, onLogout, children }: AppShellProps) {
-  const [mobileOpen, setMobileOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const [profileAnchor, setProfileAnchor] = useState<HTMLElement | null>(null);
-  const [notificationAnchor, setNotificationAnchor] = useState<HTMLElement | null>(null);
-
-  const activePage = (label: string) => page === label
-    || (["New Purchase Order", "Edit Purchase Order", "View Purchase Order"].includes(page) && label === "Purchases")
-    || (["New Sales Order", "Edit Sales Order", "View Sales Order"].includes(page) && label === "Sales")
-    || (["New Supplier", "New Supplier Site"].includes(page) && label === "Suppliers")
-    || (["New Customer", "New Customer Site"].includes(page) && label === "Customers");
-
-  const goToSearchResult = () => {
-    const query = search.trim().toLowerCase();
-    const match = navItems.find(({ label }) => label.toLowerCase().includes(query));
-    if (match) { onNavigate(match.label); setSearch(""); setMobileOpen(false); }
-  };
-
-  const sidebar = <Box sx={{ width: 264, minHeight: "100%", display: "flex", flexDirection: "column", backgroundColor: "#002D56", color: "#D9E5EF", py: 2 }}>
-    <Box sx={{ px: 2.5, pb: 2.5, display: "flex", alignItems: "center", gap: 1.4 }}><Box sx={{ width: 38, height: 38, borderRadius: 2, display: "grid", placeItems: "center", color: "#FFFFFF", fontSize: 20, fontWeight: 800, background: "linear-gradient(145deg, #486581, #002D56)" }}>S</Box><Box><Typography variant="h6" fontWeight={800} sx={{ color: "#FFFFFF", lineHeight: 1.15 }}>SmartBiz</Typography><Typography variant="caption" sx={{ color: "#9FB3C8", letterSpacing: ".03em" }}>MANUFACTURING ERP</Typography></Box></Box>
-    <Box sx={{ px: 2.5, pb: 1.5 }}><Typography variant="overline" sx={{ color: "#7890A8", fontSize: 10, letterSpacing: ".13em", fontWeight: 700 }}>WORKSPACE</Typography></Box>
-    <Box sx={{ px: 2, mb: 1 }}><TextField size="small" placeholder="Search modules…" value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") goToSearchResult(); }} inputProps={{ "aria-label": "Search SmartBiz modules" }} sx={{ width: "100%", "& .MuiOutlinedInput-root": { backgroundColor: "#F7F9FB" } }} InputProps={{ startAdornment: <SearchRoundedIcon fontSize="small" sx={{ color: "text.secondary", mr: 1 }} /> }} /></Box>
-    <List sx={{ px: 1.25, py: 0 }}>{navItems.map(({ label, icon }) => <ListItemButton key={label} selected={activePage(label)} onClick={() => { onNavigate(label); setMobileOpen(false); }} sx={{ mb: .5, minHeight: 44, borderRadius: 2, color: "#C5D2DE", "& .MuiListItemIcon-root": { minWidth: 38 }, "&:hover": { color: "#FFFFFF", backgroundColor: "rgba(255,255,255,.07)" }, "&.Mui-selected": { color: "#FFFFFF", backgroundColor: "rgba(232,237,243,.12)", boxShadow: "inset 3px 0 #B8C7D9" }, "&.Mui-selected:hover": { backgroundColor: "rgba(232,237,243,.17)" } }}><ListItemIcon><Box sx={{ display: "grid", placeItems: "center", width: 30, height: 30, borderRadius: 1.5, backgroundColor: "#E8EDF3", color: "#002D56" }}>{icon}</Box></ListItemIcon><ListItemText primary={label} primaryTypographyProps={{ fontSize: 14, fontWeight: activePage(label) ? 650 : 500 }} /></ListItemButton>)}</List>
-    <Box sx={{ mt: "auto", mx: 2, p: 1.5, border: "1px solid rgba(191,219,239,.15)", borderRadius: 2, backgroundColor: "rgba(255,255,255,.04)" }}><Typography variant="caption" sx={{ color: "#9FB3C8", display: "block" }}>CURRENT COMPANY</Typography><Typography variant="body2" sx={{ color: "#FFFFFF", fontWeight: 600, mt: .35 }}>General Manufacturing</Typography><Typography variant="caption" sx={{ color: "#7890A8" }}>India · INR</Typography></Box>
-  </Box>;
-
-  return <Box sx={{ display: "flex", minHeight: "100vh", backgroundColor: "background.default" }}>
-    <AppBar position="fixed" elevation={0} sx={{ bgcolor: "#002D56", color: "white" }}>
-      <Toolbar sx={{ minHeight: "54px !important", px: { xs: 1.5, md: 2 }, gap: 1.5 }}>
-        <IconButton color="inherit" edge="start" aria-label="Open navigation" onClick={() => setMobileOpen(true)}><MenuIcon /></IconButton>
-        <Typography fontWeight={800} fontSize={17} noWrap>SmartBiz ERP</Typography>
-        <Box sx={{ display: { xs: "none", sm: "flex" }, gap: 1.25, alignItems: "center", ml: 1.5 }}>
-          <Typography color="#C6DDF4">{section}</Typography>
-          <span aria-hidden="true">/</span>
-          <Typography fontWeight={700}>{page}</Typography>
+const row={borderRadius:1.5,mb:.4,gap:1.25,px:1.25,minHeight:42,fontSize:14,
+  "&:hover":{bgcolor:"#ffffff12"},"&.Mui-selected, &.Mui-selected:hover":{bgcolor:"#125076",color:"white"},
+  "&.Mui-focusVisible":{outline:"2px solid #65e5d0",outlineOffset:-2}};
+export function AppShell({session,screen,detail,children,notifications,onOpenActivity,onLogout}:Props){
+  const navigate=useNavigate();
+  const desktop=useMediaQuery("(min-width:1100px)");
+  const [mobile,show]=useState(false),[compact,collapse]=useState(session.navigation?.compact??false),[multi,toggle]=useState(session.navigation?.multi??true);
+  const [failed,error]=useState(false);
+  const saved=useRef({compact,multi});
+  const queue=useRef(Promise.resolve());
+  useEffect(()=>{
+    if(saved.current.compact===compact&&saved.current.multi===multi)return;
+    saved.current={compact,multi};
+    queue.current=queue.current.then(async()=>{
+      const res=await fetch("/api/modules/navigation",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({compact,multi})});
+      if(!res.ok)throw Error();
+    }).catch(()=>error(true));
+  },[compact,multi]);
+  const mini=desktop&&compact,width=mini?72:280;
+  const [query,search]=useState("");
+  const [profile,account]=useState<HTMLElement|null>(null),[alerts,notify]=useState<HTMLElement|null>(null);
+  const groups=visible(session),results=visible(session,query);
+  const current=groups.find(g=>g.children.some(s=>s.key===screen?.key));
+  const [expanded,set]=useState<string[]>([]);
+  useEffect(()=>{
+    if(current)set(old=>multi?[...new Set([...old,current.key])]:[current.key]);
+    show(false);search("");
+  },[screen?.key,multi]);
+  function go(path:string){show(false);search("");navigate(path)}
+  const settings=groups.find(g=>g.key==="settings");
+  const sidebar=<Box sx={{height:"100dvh",display:"flex",flexDirection:"column",color:"#dceaf5",bgcolor:"#002d56",p:1.25}}>
+    <Box display="flex" alignItems="center" justifyContent="space-between" px={.75} py={1.5}>
+      {!mini&&<Box><Typography fontWeight={800} fontSize={20} lineHeight={1.1}>SmartBiz</Typography>
+      <Typography fontSize={10} letterSpacing={1.6} color="#9bbad3">MANUFACTURING ERP</Typography></Box>}
+      <Tooltip title={mini?"Expand navigation":"Collapse navigation"}><IconButton color="inherit" onClick={()=>desktop?collapse(!compact):show(false)}>{mini?<MenuIcon/>:<MenuOpen/>}</IconButton></Tooltip>
+    </Box>
+    {mini?<Tooltip title="Search modules"><IconButton color="inherit" onClick={()=>collapse(false)}><Search/></IconButton></Tooltip>:
+      <TextField size="small" placeholder="Search modules..." value={query} onChange={e=>search(e.target.value)}
+        onKeyDown={e=>{if(e.key==="Escape")search("");if(e.key==="Enter"&&results.length)go(results[0].children[0].path)}}
+        inputProps={{"aria-label":"Search SmartBiz modules"}} InputProps={{startAdornment:<Search fontSize="small" sx={{mr:1,color:"text.secondary"}}/>}}
+        sx={{mx:.5,my:1,"& .MuiOutlinedInput-root":{bgcolor:"white"}}}/>}
+    {!mini&&<Box display="flex" alignItems="center" justifyContent="space-between" pl={1.25} color="#a3bfd7">
+      <Typography fontSize={10} letterSpacing={1.5}>WORKSPACE</Typography>
+      <Tooltip title={multi?"Expand one module at a time":"Allow multiple open modules"}><IconButton size="small" color="inherit" onClick={()=>toggle(!multi)}><ViewAgendaOutlined fontSize="small"/></IconButton></Tooltip>
+    </Box>}
+    <Box component="nav" aria-label="Business modules" sx={{flex:1,overflowY:"auto",scrollbarWidth:"thin",scrollbarColor:"#476889 transparent",pt:1}}>
+      {!results.length&&<Typography role="status" sx={{p:2}}>No matching screens</Typography>}
+      {results.map(g=>{
+        const Icon=icons[g.key]||DashboardOutlined,open=!mini&&(!!query.trim()||expanded.includes(g.key));
+        return <Box key={g.key}>
+          <Tooltip title={mini?g.label:""} placement="right"><ListItemButton aria-label={g.label} selected={g.key===current?.key} aria-expanded={open}
+            sx={{...row,fontWeight:600,justifyContent:mini?"center":"flex-start"}}
+            onClick={()=>{collapse(false);search("");set(open?expanded.filter(k=>k!==g.key):multi?[...expanded,g.key]:[g.key])}}>
+            <Icon fontSize="small" sx={{color:g.key===current?.key?"#57e2cc":"#acc9df"}}/>
+            {!mini&&<><Box flex={1}>{g.label}</Box>{open?<ExpandMore fontSize="small"/>:<ChevronRight fontSize="small"/>}</>}
+          </ListItemButton></Tooltip>
+          <Collapse in={open} timeout={140} unmountOnExit>
+            {g.children.map(s=><ListItemButton key={s.key} selected={s.key===screen?.key} aria-current={s.key===screen?.key?"page":undefined}
+              onClick={()=>go(s.path)} sx={{...row,ml:2.25,pl:2.5,fontSize:13,minHeight:36,borderLeft:"2px solid",borderColor:s.key===screen?.key?"#46ddc1":"#244e72"}}>{s.label}</ListItemButton>)}
+          </Collapse>
         </Box>
-        <Box sx={{ flexGrow: 1 }} />
-        <Tooltip title="Notifications"><IconButton aria-label="Notifications" sx={{ bgcolor: "#19466D", color: "white", borderRadius: "50%" }} onClick={(event) => setNotificationAnchor(event.currentTarget)}><Badge color="warning" badgeContent={notifications.filter(n=>n.kind==="Project approval").length}><NotificationsNoneOutlinedIcon /></Badge></IconButton></Tooltip>
-        <Tooltip title="Profile"><IconButton aria-label="Profile" onClick={(event) => setProfileAnchor(event.currentTarget)} sx={{ bgcolor: "primary.main", color: "white", borderRadius: "50%" }}><AccountCircleOutlinedIcon /></IconButton></Tooltip>
-        <Menu anchorEl={profileAnchor} open={Boolean(profileAnchor)} onClose={() => setProfileAnchor(null)}><MenuItem disabled>General Manufacturing</MenuItem><MenuItem onClick={() => { setProfileAnchor(null); onNavigate("Settings"); }}>Settings</MenuItem><MenuItem onClick={() => { setProfileAnchor(null); onLogout(); }}>Sign out</MenuItem></Menu>
-        <Menu anchorEl={notificationAnchor} open={Boolean(notificationAnchor)} onClose={() => setNotificationAnchor(null)} PaperProps={{ sx: { minWidth: 280, maxWidth: 380, mt: 1 } }}>
-          <Box sx={{ px: 2, py: 1.25 }}><Typography variant="subtitle2" fontWeight={700}>Recent activity</Typography></Box>
-          {notifications.length ? notifications.slice(0, 5).map((activity) => <MenuItem key={`${activity.kind}-${activity.id}`} onClick={() => { setNotificationAnchor(null); onOpenActivity(activity.kind, activity.id); }}>{activity.kind}: {activity.number}</MenuItem>) : <MenuItem disabled>No recent activity</MenuItem>}
-        </Menu>
-      </Toolbar>
-    </AppBar>
-    <Drawer variant="temporary" open={mobileOpen} onClose={() => setMobileOpen(false)} ModalProps={{ keepMounted: true }} sx={{ "& .MuiDrawer-paper": { backgroundColor: "#002D56" } }}>{sidebar}</Drawer>
-    <Box component="main" sx={{ flexGrow: 1, px: { xs: 1.25, sm: 2 }, pb: 3, mt: "54px", minWidth: 0 }}>{children}</Box>
+      })}
+    </Box>
+    <Box display="flex" alignItems="center" borderTop="1px solid #315373" pt={1} justifyContent="center">
+      {!mini&&<Box flex={1} minWidth={0} pl={1}><Typography noWrap fontSize={14} fontWeight={600}>{session.user.companyName}</Typography><Typography noWrap variant="caption">{session.user.fullName}</Typography></Box>}
+      <Tooltip title="Sign out"><IconButton color="inherit" onClick={onLogout}><Logout fontSize="small"/></IconButton></Tooltip>
+    </Box>
   </Box>;
+  return <Box display="flex" minHeight="100vh">
+    <Snackbar open={failed} onClose={()=>error(false)} autoHideDuration={4500} message="Could not save navigation preferences."/>
+    <Drawer variant={desktop?"permanent":"temporary"} open={desktop||mobile} onClose={()=>show(false)}
+      sx={{width:desktop?width:0,flexShrink:0,"& .MuiDrawer-paper":{width,maxWidth:"95vw",border:0}}}>{sidebar}</Drawer>
+    <Box flex={1} minWidth={0}>
+      <Box component="header" sx={{display:"flex",alignItems:"center",position:"sticky",top:0,zIndex:1100,bgcolor:"white",borderBottom:"1px solid",borderColor:"divider",minHeight:58,px:{xs:1,md:2},gap:1}}>
+        {!desktop&&<IconButton aria-label="Open navigation" onClick={()=>show(true)}><MenuIcon/></IconButton>}
+        <Breadcrumbs aria-label="Breadcrumbs" separator="&rsaquo;" sx={{flex:1,fontSize:13}}>
+          {current&&<Link component="button" underline="hover" onClick={()=>go(current.key==="reports"?"/reports":current.children[0].path)}>{current.label}</Link>}
+          {screen&&detail&&<Link component="button" underline="hover" onClick={()=>go(screen.path)}>{screen.label}</Link>}
+          <Typography fontWeight={600} fontSize={13}>{detail||screen?.label||"Access unavailable"}</Typography>
+        </Breadcrumbs>
+        <Typography noWrap sx={{display:{xs:"none",md:"block"},maxWidth:"25%",fontSize:14}}>{session.user.companyName}</Typography>
+        <IconButton aria-label="Notifications" onClick={e=>notify(e.currentTarget)}><Badge color="warning" badgeContent={notifications.filter(n=>n.kind==="Project approval").length}><NotificationsNoneOutlined/></Badge></IconButton>
+        <IconButton aria-label="Profile" onClick={e=>account(e.currentTarget)}><AccountCircleOutlined/></IconButton>
+        <Menu anchorEl={profile} open={!!profile} onClose={()=>account(null)}>
+          <MenuItem disabled>{session.user.fullName}</MenuItem>
+          {settings&&<MenuItem onClick={()=>{account(null);go(settings.children[0].path)}}>Settings</MenuItem>}
+          <MenuItem onClick={onLogout}>Sign out</MenuItem>
+        </Menu>
+        <Menu anchorEl={alerts} open={!!alerts} onClose={()=>notify(null)}>
+          {notifications.length?notifications.slice(0,5).map(n=><MenuItem key={n.kind+n.id} onClick={()=>{notify(null);onOpenActivity(n.kind,n.id)}}>{n.kind}: {n.number}</MenuItem>):<MenuItem disabled>No recent activity</MenuItem>}
+        </Menu>
+      </Box>
+      <Box component="main" sx={{px:{xs:1.25,sm:2},pb:3}}>{children}</Box>
+    </Box>
+  </Box>
 }

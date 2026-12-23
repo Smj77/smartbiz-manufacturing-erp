@@ -1,3 +1,5 @@
+import {useLocation,useNavigate} from "react-router-dom";
+import {screens,projectPath} from "../../navigation/registry";
 import {Costing} from "./Costing";
 ﻿import { useEffect, useState, type ReactNode } from "react";
 import {
@@ -306,7 +308,9 @@ function Versions({
   );
 }
 export function Planning({ openPO,row, o, permissions, children, refresh }: Props) {
-  const [tab, select] = useState("Overview"),
+  const location=useLocation(),go=useNavigate();
+  const selected=screens.find(x=>x.plan&&projectPath(x,row.id)===location.pathname);
+  const [tab, select] = useState(selected?.plan||"Overview"),
     [s, show] = useState<Data>(),
     [t, task] = useState<Task>(),
     [m, mark] = useState<Milestone>(),
@@ -369,7 +373,7 @@ export function Planning({ openPO,row, o, permissions, children, refresh }: Prop
     "Milestones",
     "Baselines",
     ...(financial ? ["Budget"] : []),
-    ...(financial&&can("ProjectCosts:view")?["Procurement","Costs"]:[]),
+    ...(financial&&can("ProjectCosts:view")?[...(can("Purchase:view")?["Procurement"]:[]),"Costs"]:[]),
     ...(can("Projects:generate") && can("Projects:export") ? ["Planning reports"] : []),
   ];
   const members = userChoices(o).filter((u) => s?.members.includes(u.id));
@@ -436,7 +440,10 @@ export function Planning({ openPO,row, o, permissions, children, refresh }: Prop
           if (v === "Overview" && s?.version !== row.version) refresh();
           change(false);
           close();
-          select(v);
+          const target=screens.find(x=>x.plan===v);
+          if(target)go(projectPath(target,row.id));
+          else if(v==="Overview")go("/projects/master/"+row.id);
+          else select(v);
         }}
       >
         {tabs.map((v) => (

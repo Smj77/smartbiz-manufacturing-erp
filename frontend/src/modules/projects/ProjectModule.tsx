@@ -1,3 +1,5 @@
+import {useNavigate} from "react-router-dom";
+import {projectPath,screens,type Screen} from "../../navigation/registry";
 import { Planning } from "./Planning";
 import { useState, useEffect } from "react";
 import {
@@ -26,7 +28,7 @@ import { Options, call, choices, field, grid, money, userChoices, Report } from 
 import { Configuration } from "./Configuration";
 import { Wizard, type RecordData } from "./Wizard";
 
-type Props = { openPO?:(id:string)=>void;linked?: string; permissions: string[]; settings?: boolean; onDirty?: (b: boolean) => void };
+type Props = { screen?:Screen; openPO?:(id:string)=>void;linked?: string; permissions: string[]; settings?: boolean; onDirty?: (b: boolean) => void };
 type Row = {
   id: string;
   code?: string;
@@ -46,6 +48,9 @@ type Dashboard = {
   pending: number;
   inbox: number;
   overdue: number;
+  overdueMilestones:number;
+  budgets:{currency:string;total:string}[];
+  costs:{currency:string;_sum:{actual:string;commitment:string}}[];
   funds: { currency: string; _sum: { investment: string } }[];
   upcoming: { name: string; plannedStart: string; code: string }[];
 };
@@ -76,6 +81,7 @@ function DashboardView({
           "On Hold": count("On Hold"),
           Cancelled: count("Cancelled"),
           Overdue: data.overdue,
+          "Late milestones": data.overdueMilestones,
           ...(finance ? { "Pending approvals": data.pending } : {}),
         }).map(([label, value]) => (
           <Paper
@@ -84,7 +90,7 @@ function DashboardView({
             sx={{
               p: 2,
               borderTop: "3px solid",
-              borderTopColor: label === "Overdue" && value ? "#b65019" : "#007c7a",
+              borderTopColor: ["Overdue","Late milestones"].includes(label) && value ? "#b65019" : "#007c7a",
             }}
           >
             <Typography variant="body2">{label}</Typography>
@@ -100,6 +106,8 @@ function DashboardView({
           {data.funds.length
             ? data.funds.map((f) => <Chip key={f.currency} label={money(f._sum.investment, f.currency)} />)
             : "No approved investments yet"}
+          {data.budgets.map(b=><Chip key={"budget"+b.currency} label={"Approved budget "+money(b.total,b.currency)}/>)}
+          {data.costs.map(c=><Chip key={"cost"+c.currency} label={"Actual "+money(c._sum.actual,c.currency)+" / Committed "+money(c._sum.commitment,c.currency)}/>)}
           {data.inbox > 0 && (
             <Button variant="contained" onClick={() => open("Approvals")}>
               {data.inbox} pending for your roles
@@ -107,6 +115,10 @@ function DashboardView({
           )}
         </Stack>
       )}
+      <Stack direction="row" gap={1} flexWrap="wrap">
+        <Button variant="outlined" onClick={()=>open("Project Master")}>Browse projects</Button>
+        {finance&&<Button variant="outlined" onClick={()=>open("Proposals")}>Review proposals</Button>}
+      </Stack>
       <Box sx={grid}>
         <Paper variant="outlined" sx={{ p: 2 }}>
           <Typography variant="h6" mb={1}>
@@ -297,18 +309,18 @@ function MasterView({openPO,
   );
 }
 
-export function ProjectModule({ openPO,linked, permissions, settings, onDirty }: Props) {
+export function ProjectModule({ screen,openPO,linked, permissions, settings, onDirty }: Props) {
   const can = (s: string) => permissions.includes("Projects:" + s);
   const [o, options] = useState<Options>(),
     [error, fail] = useState(""),
     [busy, wait] = useState(false),
-    [tab, choose] = useState(settings ? "Configuration" : linked ? "Approvals" : "Dashboard"),
+    tab = settings ? "Configuration" : screen?.project || "Dashboard",
     [filters, filter] = useState<Record<string, string>>({}),
     [page, paginate] = useState(1),
     [tick, reload] = useState(0);
   const [result, show] = useState<{ rows: Row[]; total: number }>(),
     [dash, chart] = useState<Dashboard>(),
-    [id, select] = useState(linked ?? ""),
+    id = linked ?? "",
     [record, detail] = useState<Master | RecordData>(),
     [dirty, mark] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -330,19 +342,10 @@ export function ProjectModule({ openPO,linked, permissions, settings, onDirty }:
     mark(v);
     onDirty?.(v);
   };
-  function navigate(target: string, newId = "") {
-    if (dirty && !confirm("Discard unsaved proposal changes?")) return;
-    changeDirty(false);
-    setSaved(false);
-    choose(target);
-    filter({});
-    paginate(1);
-    select(newId);
-    detail(undefined);
-    show(undefined);
-    chart(undefined);
-    fail("");
-    reload((t) => t + 1);
+  const go=useNavigate();
+  function navigate(target:string,newId=""){
+    const destination=target===tab&&screen?screen:screens.find(s=>s.project===target);
+    if(destination)go(projectPath(destination,newId));
   }
   useEffect(() => {
     let active = true;
@@ -426,6 +429,7 @@ export function ProjectModule({ openPO,linked, permissions, settings, onDirty }:
               )}
             </Stack>
           )}
+          {screen?.plan&&!id&&<Alert severity="info">Select a project to open {screen.label}.</Alert>}
           {error && <Alert severity="error">{error}</Alert>}
           {busy && <LinearProgress />}
           {o && tab === "Configuration" && (
@@ -534,7 +538,7 @@ export function ProjectModule({ openPO,linked, permissions, settings, onDirty }:
                         {result.rows.map((r) => (
                           <TableRow hover key={r.id}>
                             <TableCell>
-                              <Button onClick={() => select(r.id)}>{r.code ?? r.number}</Button>
+                              <Button onClick={() => navigate(tab,r.id)}>{r.code ?? r.number}</Button>
                             </TableCell>
                             <TableCell>{r.name}</TableCell>
                             <TableCell>

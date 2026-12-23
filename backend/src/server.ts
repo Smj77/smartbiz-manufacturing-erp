@@ -1,3 +1,6 @@
+import {masters,presets,setDefault,workforceReady} from "./masters";
+import {overview} from "./overview";
+import {modules,applyPolicy,preferences,moduleRoutes} from "./modules";
 import {assignment,checkDraft,allocatePurchase} from "./projects/ledger";
 import {Problem} from "./projects/business";
 import { projects } from "./projects/routes";
@@ -21,7 +24,7 @@ app.use(helmet());
 app.use(cors({ origin: process.env.FRONTEND_ORIGIN?.split(",") ?? ["http://localhost:5173", "http://127.0.0.1:5173"], credentials: true }));
 app.use(express.json({limit:"160kb"}));
 
-type SmartBizAuth = { userId: string; companyId: string; sessionId: string; permissions: Set<string>; roleNames: string[] };
+type SmartBizAuth = { userId: string; companyId: string; sessionId: string; permissions: Set<string>; roleNames: string[]; archiveGrants:Set<string>; enabledModules:string[]; moduleAdmin:boolean };
 declare global { namespace Express { interface Request { smartbizAuth?: SmartBizAuth } } }
 
 const cookieSecure = process.env.NODE_ENV === "production";
@@ -38,7 +41,10 @@ const loadSession = async (req: express.Request) => {
   if (!session || !session.user.isActive || session.companyId !== session.user.companyId) return null;
   const assignedRoles = session.user.roles.map((assignment) => assignment.role).filter((role) => role.isActive && role.companyId === session.companyId);
   const permissions = new Set(assignedRoles.flatMap((role) => role.permissions.filter((entry) => entry.companyId === session.companyId).map((entry) => `${entry.permission.module}:${entry.permission.action}`)));
-  return { session, auth: { userId: session.user.id, companyId: session.companyId, sessionId: session.id, permissions, roleNames: assignedRoles.map((role) => role.name) } satisfies SmartBizAuth };
+  const archiveGrants=new Set(permissions);
+  const enabledModules=applyPolicy(permissions,await modules(prisma,session.companyId));
+  const moduleAdmin=assignedRoles.some(r=>r.isSystem&&["Company Admin","Super Admin"].includes(r.name));
+  return { session, auth: { archiveGrants,enabledModules,moduleAdmin,userId: session.user.id, companyId: session.companyId, sessionId: session.id, permissions, roleNames: assignedRoles.map((role) => role.name) } satisfies SmartBizAuth };
 };
 
 const requireAuth: express.RequestHandler = async (req, res, next) => {
@@ -120,10 +126,13 @@ app.post("/api/auth/logout", async (req, res) => {
 });
 
 app.get("/api/auth/me", requireAuth, async (req, res) => {
+  try {
+  res.set("Cache-Control","private, no-store");
   const auth = req.smartbizAuth!;
   const user = await prisma.user.findFirst({ where: { id: auth.userId, companyId: auth.companyId }, include: { company: { select: { name: true } } } });
   if (!user) return res.status(401).json({ error: "Session is no longer valid." });
-  res.json({ user: { id: user.id, fullName: user.fullName, username: user.username, email: user.email, companyName: user.company.name }, roles: auth.roleNames, permissions: [...auth.permissions] });
+  res.json({ user: { id: user.id, fullName: user.fullName, username: user.username, email: user.email, companyName: user.company.name }, roles: auth.roleNames.sort(), permissions: [...auth.permissions].sort(), moduleAdmin:auth.moduleAdmin,workforce:auth.moduleAdmin&&await workforceReady(prisma),enabledModules:auth.enabledModules,navigation:await preferences(prisma,auth.companyId,auth.userId) });
+  } catch {res.status(503).json({error:"Session profile unavailable."})}
 });
 
 app.use("/api", (req, res, next) => {
@@ -131,7 +140,16 @@ app.use("/api", (req, res, next) => {
   return requireAuth(req, res, next);
 });
 
-app.use("/api/projects",projects(prisma));
+app.get("/api/overview/:module",overview(prisma));
+app.use("/api/masters",masters(prisma));
+app.use("/api/modules",moduleRoutes(prisma));
+const requireModule=(key:string):express.RequestHandler=>(req,res,next)=>{
+  if(!req.smartbizAuth?.enabledModules.includes(key))return res.status(403).json({error:"Module unavailable."});
+  next();
+};
+app.use("/api/purchases",requireModule("procurement"));
+app.use("/api/sales",requireModule("sales"));
+app.use("/api/projects",requireModule("projects"),projects(prisma));
 app.use("/api/documents", documents(prisma));
 
 const itemTypes = {
@@ -142,6 +160,7 @@ const itemTypes = {
 } as const;
 
 const itemInput = z.object({
+  categoryId:z.string().uuid().nullish(),
   code: z.string().trim().min(1).max(50),
   name: z.string().trim().min(1).max(160),
   type: z.enum(["Raw Material", "Finished Good", "Semi Finished", "Consumable"]),
@@ -321,17 +340,18 @@ app.get("/api/dashboard/summary", requirePermission("Dashboard", "view"), async 
       `
     ]);
 
+    const grants=req.smartbizAuth!.permissions;
     const recentActivity = [
-      ...recentSales.map((order) => ({ id: order.id, kind: "Sales order", number: order.orderNumber, party: order.customer.name, status: order.status, total: order.lines.reduce((sum, line) => sum + Number(line.lineTotal), 0), createdAt: order.createdAt })),
-      ...recentPurchases.map((order) => ({ id: order.id, kind: "Purchase order", number: order.poNumber, party: order.supplier.name, status: order.status, total: order.lines.reduce((sum, line) => sum + Number(line.lineTotal), 0), createdAt: order.createdAt })),
-      ...recentProduction.map((order) => ({ id: order.id, kind: "Production order", number: order.order_number, party: "", status: order.status, total: 0, createdAt: order.created_at }))
+      ...(grants.has("Sales:view") ? recentSales : []).map((order) => ({ id: order.id, kind: "Sales order", number: order.orderNumber, party: order.customer.name, status: order.status, total: order.lines.reduce((sum, line) => sum + Number(line.lineTotal), 0), createdAt: order.createdAt })),
+      ...(grants.has("Purchase:view") ? recentPurchases : []).map((order) => ({ id: order.id, kind: "Purchase order", number: order.poNumber, party: order.supplier.name, status: order.status, total: order.lines.reduce((sum, line) => sum + Number(line.lineTotal), 0), createdAt: order.createdAt })),
+      ...(grants.has("Production:view") ? recentProduction : []).map((order) => ({ id: order.id, kind: "Production order", number: order.order_number, party: "", status: order.status, total: 0, createdAt: order.created_at }))
     ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, 8);
 
     res.json({
-      todaySales: Number(sales[0]?.total ?? 0),
-      purchasesToday: Number(purchases[0]?.total ?? 0),
-      lowStockItems: Number(lowStock[0]?.count ?? 0),
-      openProductionOrders: Number(production[0]?.count ?? 0),
+      todaySales: grants.has("Sales:view") ? Number(sales[0]?.total ?? 0) : null,
+      purchasesToday: grants.has("Purchase:view") ? Number(purchases[0]?.total ?? 0) : null,
+      lowStockItems: grants.has("Masters:view") ? Number(lowStock[0]?.count ?? 0) : null,
+      openProductionOrders: grants.has("Production:view") ? Number(production[0]?.count ?? 0) : null,
       recentActivity,
       asOf: new Date().toISOString()
     });
@@ -346,7 +366,8 @@ app.get("/api/items/options", requirePermission("Masters", "view"), async (req, 
     const units = company
       ? await prisma.unit.findMany({ where: { companyId: company.id }, orderBy: { code: "asc" }, select: { code: true, name: true } })
       : [];
-    res.json({ companyName: company?.name ?? null, units });
+    const categories=await prisma.itemCategory.findMany({where:{companyId:req.smartbizAuth!.companyId},orderBy:{name:"asc"},select:{id:true,name:true}});
+    res.json({ companyName: company?.name ?? null, units,categories });
   } catch (error) {
     res.status(503).json({ error: errorMessage(error) });
   }
@@ -358,7 +379,7 @@ app.get("/api/items", requirePermission("Masters", "view"), async (req, res) => 
     if (!company) return res.json([]);
     const rows = await prisma.item.findMany({
       where: { companyId: company.id, isActive: true },
-      include: { unit: true },
+      include: { unit: true,category:true },
       orderBy: { name: "asc" }
     });
     const balances = await prisma.$queryRaw<Array<{ item_id: string; stock: Prisma.Decimal }>>`
@@ -373,6 +394,7 @@ app.get("/api/items", requirePermission("Masters", "view"), async (req, res) => 
       code: item.itemCode,
       name: item.name,
       type: Object.entries(itemTypes).find(([, value]) => value === item.itemType)?.[0] ?? item.itemType,
+      categoryId:item.category?.companyId===company.id?item.category.id:null,
       unit: item.unit.code,
       stock: stockByItem.get(item.id) ?? 0,
       minimumStock: Number(item.minimumStock)
@@ -380,6 +402,25 @@ app.get("/api/items", requirePermission("Masters", "view"), async (req, res) => 
   } catch (error) {
     res.status(503).json({ error: errorMessage(error) });
   }
+});
+
+app.patch("/api/items/:id/category",requirePermission("Masters","view"),requirePermission("Masters","edit"),async(req,res)=>{
+  const {companyId,userId}=req.smartbizAuth!;
+  const body=z.object({categoryId:z.string().uuid().nullable(),previous:z.string().uuid().nullable()}).strict().safeParse(req.body);
+  const key=z.string().uuid().safeParse(req.params.id);
+  if(!body.success||!key.success)return res.status(400).json({error:"Check the item and category."});
+  try{
+    const {categoryId,previous}=body.data,id=key.data;
+    const updated=await prisma.$transaction(async tx=>{
+      if(categoryId&&!await tx.itemCategory.findFirst({where:{id:categoryId,companyId}}))return false;
+      const result=await tx.item.updateMany({where:{id,companyId,isActive:true,categoryId:previous},data:{categoryId}});
+      if(!result.count)return false;
+      await tx.auditLog.create({data:{companyId,actorUserId:userId,entityType:"Item",entityId:id,action:"item.category",details:{previous,categoryId}}});
+      return true;
+    });
+    if(!updated)return res.status(409).json({error:"Item or category unavailable. Refresh and try again."});
+    res.json({categoryId});
+  }catch{res.status(503).json({error:"Could not assign the category."})}
 });
 
 app.post("/api/items", requirePermission("Masters", "create"), async (req, res) => {
@@ -392,10 +433,13 @@ app.post("/api/items", requirePermission("Masters", "create"), async (req, res) 
     const unit = await prisma.unit.findUnique({ where: { companyId_code: { companyId: company.id, code: parsed.data.unit } } });
     if (!unit) return res.status(400).json({ error: "Choose a unit configured for this company." });
 
+    if(parsed.data.categoryId&&!await prisma.itemCategory.findFirst({where:{id:parsed.data.categoryId,companyId:company.id}}))return res.status(400).json({error:"Select a company category."});
     const item = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM companies WHERE id=${company.id}::uuid FOR UPDATE`;
       const created = await tx.item.create({
         data: {
           companyId: company.id,
+          categoryId:parsed.data.categoryId,
           unitId: unit.id,
           itemCode: parsed.data.code,
           name: parsed.data.name,
@@ -458,6 +502,8 @@ app.get("/api/purchases/options", requirePermission("Purchase", "view"), async (
       companyGstin: company.gstin ?? "",
       suppliers: suppliers.map((supplier) => ({ id: supplier.id, name: supplier.name, sites: supplier.sites })),
       warehouses,
+      taxes:(await presets(prisma,company.id,"tax-codes")).filter(v=>v.active),
+      terms:(await presets(prisma,company.id,"payment-terms")).filter(v=>v.active),
       items: items.map((item) => ({ id: item.id, code: item.itemCode, name: item.name, unit: item.unit.code }))
     });
   } catch (error) {
@@ -768,7 +814,7 @@ app.get("/api/sales/options", requirePermission("Sales", "view"), async (req, re
       prisma.customer.findMany({ where: { companyId: company.id, isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
       prisma.item.findMany({ where: { companyId: company.id, isActive: true }, include: { unit: true }, orderBy: { name: "asc" } })
     ]);
-    res.json({ customers, items: items.map((item) => ({ id: item.id, code: item.itemCode, name: item.name, unit: item.unit.code, sellingPrice: Number(item.sellingPrice) })) });
+    res.json({ customers,taxes:(await presets(prisma,company.id,"tax-codes")).filter(v=>v.active), items: items.map((item) => ({ id: item.id, code: item.itemCode, name: item.name, unit: item.unit.code, sellingPrice: Number(item.sellingPrice) })) });
   } catch (error) {
     res.status(503).json({ error: errorMessage(error) });
   }
@@ -1276,9 +1322,10 @@ const appSettingDefaults = {
 app.get("/api/settings/application", requirePermission("Settings", "view"), async (req, res) => {
   const companyId = req.smartbizAuth!.companyId;
   try {
-    const rows = await prisma.applicationSetting.findMany({ where: { companyId } });
+    const rows = await prisma.applicationSetting.findMany({ where: { companyId,category:{in:Object.keys(appSettingDefaults)} } });
     const settings = structuredClone(appSettingDefaults) as Record<string, Record<string, unknown>>;
     for (const row of rows) if (settings[row.category]) settings[row.category][row.key] = row.value;
+    settings.inventory.defaultWarehouseId=(await prisma.warehouse.findFirst({where:{companyId,isDefault:true}}))?.id||"";
     res.json(settings);
   } catch (error) { res.status(503).json({ error: errorMessage(error) }); }
 });
@@ -1293,6 +1340,8 @@ app.put("/api/settings/application", requirePermission("Settings", "edit"), requ
   }
   try {
     await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM companies WHERE id=${auth.companyId}::uuid FOR UPDATE`;
+      await setDefault(tx,auth.companyId,parsed.data.inventory.defaultWarehouseId);
       for (const [category, values] of Object.entries(parsed.data)) for (const [key, value] of Object.entries(values)) {
         await tx.applicationSetting.upsert({ where: { companyId_category_key: { companyId: auth.companyId, category, key } }, create: { companyId: auth.companyId, category, key, value: value as Prisma.InputJsonValue }, update: { value: value as Prisma.InputJsonValue, updatedAt: new Date() } });
       }

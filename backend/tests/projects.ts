@@ -284,7 +284,7 @@ async function run() {
   for (const [module, actions] of Object.entries({
     Purchase: ["view", "create", "edit"],
     Inventory: ["view", "create"],
-    Expenses: ["create", "approve"],
+    Expenses: ["view","create", "approve"],
   })) {
     for (const action of actions) {
       const perm = await db.permission.create({ data: { companyId, module, action } });
@@ -381,8 +381,17 @@ async function run() {
   const reviewCost = { id: expense.id, decision: "Approved", comment: "Confirmed" };
   await cost("Review", reviewCost, owner, 403);
   await cost("Review", reviewCost, finance);
+  const overview=async(key:string)=>{
+    const response=await fetch(url+"/api/overview/"+key,{headers:{cookie:"smartbiz_session="+owner.token}});
+    assert.equal(response.status,200);
+    return response.json();
+  };
+  assert.equal(Number((await overview("finance")).rows[0].amount),20);
+  assert((await overview("inventory")).rows.length>0);
+  assert((await owner.call("/dashboard")).budgets.length>0);
   const er = (await totals(30, 0))[0];
   await cost("Reverse", { parentId: er.id, quantity: "1" });
+  assert.equal(Number((await overview("finance")).rows[0].amount),0);
   await totals(10, 0);
   const changeMode = async (budgetControl: string) => {
     const current = await owner.call("/options");
@@ -443,8 +452,9 @@ async function run() {
       page.on("pageerror", (e) => console.error(e.message));
       await page.context().addCookies([{ name: "smartbiz_session", value: owner.token, url }]);
       await page.goto(url);
-      await page.getByLabel("Open navigation").click();
-      await page.getByText("Project Management", { exact: true }).last().click();
+
+      await page.getByRole("button",{name:"Project Management",exact:true}).click();
+      await page.getByRole("button",{name:"Project Dashboard",exact:true}).click();
       await page.getByRole("button", { name: "New proposal", exact: true }).first().click();
       await page.getByLabel("Project name", { exact: true }).fill("Browser draft");
       await page.getByRole("button", { name: "Save draft", exact: true }).click();

@@ -8,6 +8,9 @@ datasource db {
 }
 
 model Company {
+  itemCategories ItemCategory[]
+  employees Employee[]
+  resources Resource[]
   documentTemplates DocumentTemplate[]
   documentSequences DocumentSequence[]
   documents GeneratedDocument[]
@@ -48,6 +51,7 @@ model Company {
 }
 
 model User {
+  employees Employee[]
   generatedDocuments GeneratedDocument[]
   id           String   @id @default(uuid()) @db.Uuid
   companyId    String   @map("company_id") @db.Uuid
@@ -244,7 +248,19 @@ model Unit {
   @@map("units")
 }
 
+model ItemCategory {
+  id String @id @default(uuid()) @db.Uuid
+  companyId String @map("company_id") @db.Uuid
+  name String @db.VarChar(100)
+  company Company @relation(fields:[companyId],references:[id])
+  items Item[]
+  @@unique([companyId,name])
+  @@map("item_categories")
+}
+
 model Item {
+  categoryId String? @map("category_id") @db.Uuid
+  category ItemCategory? @relation(fields:[categoryId],references:[id])
   id            String   @id @default(uuid()) @db.Uuid
   companyId     String   @map("company_id") @db.Uuid
   unitId        String   @map("unit_id") @db.Uuid
@@ -766,4 +782,36 @@ model ProjectPurchaseSplit {
  companyId String @map("company_id") @db.Uuid
  allocations Json
  @@map("project_purchase_splits")
+}
+
+model Employee {
+  id String @id @default(uuid()) @db.Uuid
+  companyId String @map("company_id") @db.Uuid
+  code String @db.VarChar(32)
+  name String @db.VarChar(120)
+  department String @db.VarChar(80)
+  userId String? @map("user_id") @db.Uuid
+  active Boolean @default(true)
+  company Company @relation(fields:[companyId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  user User? @relation(fields:[userId,companyId],references:[id,companyId],onDelete:Restrict,onUpdate:NoAction)
+  resources Resource[]
+  @@unique([companyId,id])
+  @@unique([companyId,code])
+  @@unique([companyId,userId])
+  @@map("employees")
+}
+
+model Resource {
+  id String @id @default(uuid()) @db.Uuid
+  companyId String @map("company_id") @db.Uuid
+  code String @db.VarChar(32)
+  name String @db.VarChar(120)
+  kind String @db.VarChar(16)
+  employeeId String? @map("employee_id") @db.Uuid
+  active Boolean @default(true)
+  company Company @relation(fields:[companyId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  employee Employee? @relation(fields:[companyId,employeeId],references:[companyId,id],onDelete:Restrict,onUpdate:NoAction)
+  @@unique([companyId,code])
+  @@unique([companyId,employeeId])
+  @@map("resources")
 }

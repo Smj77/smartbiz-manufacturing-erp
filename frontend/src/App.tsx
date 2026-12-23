@@ -21,6 +21,7 @@ import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
 import { MetricCard, PageHeader } from "./components/Ui";
 import { AppShell, type AppNavItem } from "./components/AppShell";
 import { SettingsPage } from "./components/SettingsPage";
+import { LoginPage } from "./components/LoginPage";
 
 const nav: AppNavItem[] = [
   { label: "Dashboard", icon: <DashboardRoundedIcon /> },
@@ -527,27 +528,49 @@ export default function App() {
     else setPage("Production");
   };
 
+  const purchaseSubtotal = purchaseLines.reduce((total, line) => total + lineSubtotal(line), 0);
+  const purchaseDiscount = purchaseLines.reduce((total, line) => total + lineDiscount(line), 0);
+  const purchaseTax = purchaseLines.reduce((total, line) => total + lineTax(line), 0);
+  const purchaseTotal = purchaseLines.reduce((total, line) => total + lineTotal(line), 0);
+  const salesSubtotal = salesLines.reduce((total, line) => total + lineSubtotal(line), 0);
+  const salesTax = salesLines.reduce((total, line) => total + lineTax(line), 0);
+  const salesTotal = salesLines.reduce((total, line) => total + lineTotal(line), 0);
+  const documentSummary = ["New Purchase Order", "Edit Purchase Order", "View Purchase Order"].includes(page)
+    ? <Stack spacing={0} alignItems="flex-end" sx={{ mt: 0.2, fontVariantNumeric: "tabular-nums" }}><Typography variant="caption" color="text.secondary">Subtotal: {formatMoney(purchaseSubtotal, purchaseForm.currencyCode)}</Typography><Typography variant="caption" color="text.secondary">Discounts: −{formatMoney(purchaseDiscount, purchaseForm.currencyCode)}</Typography><Typography variant="caption" color="text.secondary">Tax: {formatMoney(purchaseTax, purchaseForm.currencyCode)}</Typography><Typography sx={{ mt: 0.2, color: "#17243A", fontSize: 14, fontWeight: 750 }}>Order total: {formatMoney(purchaseTotal, purchaseForm.currencyCode)}</Typography></Stack>
+    : ["New Sales Order", "Edit Sales Order", "View Sales Order"].includes(page)
+      ? <Stack spacing={0} alignItems="flex-end" sx={{ mt: 0.2, fontVariantNumeric: "tabular-nums" }}><Typography variant="caption" color="text.secondary">Subtotal: {formatMoney(salesSubtotal)}</Typography><Typography variant="caption" color="text.secondary">Discounts: −{formatMoney(0)}</Typography><Typography variant="caption" color="text.secondary">Tax: {formatMoney(salesTax)}</Typography><Typography sx={{ mt: 0.2, color: "#17243A", fontSize: 14, fontWeight: 750 }}>Order total: {formatMoney(salesTotal)}</Typography></Stack>
+      : undefined;
   const heading = page === "New Purchase Order" ? "Create purchase order" : page === "Edit Purchase Order" ? "Edit purchase order" : page === "View Purchase Order" ? "Purchase order" : page === "New Sales Order" ? "Create sales order" : page === "Edit Sales Order" ? "Edit sales order" : page === "View Sales Order" ? "Sales order" : page === "New Supplier" ? "Create supplier" : page === "New Supplier Site" ? "Add supplier site" : page === "New Customer" ? "Create customer" : page === "New Customer Site" ? "Add customer site" : page;
   const headingDescription = ["New Purchase Order", "Edit Purchase Order"].includes(page) ? "Choose a supplier, edit line items, and save the order to your database." : page === "View Purchase Order" ? "Review the saved purchase order and its line items." : ["New Sales Order", "Edit Sales Order"].includes(page) ? "Choose a customer, add line items, and save the order to your database." : page === "View Sales Order" ? "Review the saved sales order and its line items." : ["New Supplier", "New Supplier Site"].includes(page) ? "Store supplier contacts and purchasing or payment locations." : ["New Customer", "New Customer Site"].includes(page) ? "Store customer contacts and sales, delivery, or billing locations." : "A simple view of your manufacturing business.";
 
   const parentSection = page.includes("Purchase") ? "Purchasing" : page.includes("Sales") ? "Sales" : page.includes("Supplier") ? "Purchasing" : page.includes("Customer") ? "Sales" : page === "Dashboard" ? "Overview" : "Masters";
   const dashboardActions = page === "Dashboard" ? <Tooltip title={dashboardLoading ? "Refreshing dashboard" : "Refresh dashboard"}><span><IconButton aria-label="Refresh dashboard" onClick={() => void loadDashboard()} disabled={dashboardLoading} sx={{ border: "1px solid", borderColor: "divider", backgroundColor: "background.paper" }}><RefreshIcon /></IconButton></span></Tooltip> : null;
+  const backButtonSx = { backgroundColor: "#E8EDF3", borderColor: "#C7D2DE", color: "#17243A", fontWeight: 700, "&:hover": { backgroundColor: "#DCE5EE", borderColor: "#AEBBC9" } };
+  const pageBackAction = page === "New Item" ? <Button variant="outlined" sx={backButtonSx} startIcon={<ArrowBackIcon />} onClick={() => setPage("Items")}>Back to items</Button>
+    : ["New Purchase Order", "Edit Purchase Order", "View Purchase Order"].includes(page) ? <Button variant="outlined" sx={backButtonSx} startIcon={<ArrowBackIcon />} onClick={() => { setEditingOrderId(null); setPage("Purchases"); }}>Back to purchases</Button>
+    : ["New Sales Order", "Edit Sales Order", "View Sales Order"].includes(page) ? <Button variant="outlined" sx={backButtonSx} startIcon={<ArrowBackIcon />} onClick={() => { setEditingSalesId(null); setPage("Sales"); }}>Back to sales</Button>
+    : ["New Supplier", "New Supplier Site"].includes(page) ? <Button variant="outlined" sx={backButtonSx} startIcon={<ArrowBackIcon />} onClick={() => setPage("Suppliers")}>Back to suppliers</Button>
+    : ["New Customer", "New Customer Site"].includes(page) ? <Button variant="outlined" sx={backButtonSx} startIcon={<ArrowBackIcon />} onClick={() => setPage("Customers")}>Back to customers</Button>
+    : null;
 
   if (!sessionReady) return <Box sx={{ minHeight: "100vh", display: "grid", placeItems: "center", color: "text.secondary" }}>Loading SmartBiz…</Box>;
-  if (!session) return <Box sx={{ minHeight: "100vh", display: "grid", placeItems: "center", p: 2, bgcolor: "background.default" }}><Card sx={{ width: "min(100%, 440px)" }}><CardContent component="form" onSubmit={signIn} sx={{ p: 4 }}><Typography variant="h4" fontWeight={800} mb={1}>SmartBiz</Typography><Typography color="text.secondary" mb={3}>Sign in to your manufacturing workspace.</Typography>{loginError && <Alert severity="error" sx={{ mb: 2 }}>{loginError}</Alert>}<Stack spacing={2}><TextField label="Email or username" value={loginIdentifier} onChange={(e) => setLoginIdentifier(e.target.value)} autoComplete="username" required /><TextField label="Password" type="password" value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} autoComplete="current-password" required /><Button variant="contained" type="submit" disabled={loginBusy}>{loginBusy ? "Signing in…" : "Sign in"}</Button></Stack></CardContent></Card></Box>;
+  if (!session) return <LoginPage identifier={loginIdentifier} password={loginPassword} error={loginError} busy={loginBusy} onSubmit={signIn} onIdentifierChange={setLoginIdentifier} onPasswordChange={setLoginPassword} />;
 
   return <AppShell page={page} navItems={nav} notifications={dashboardSummary?.recentActivity ?? []} onOpenActivity={openActivity} onNavigate={setPage} onLogout={() => void signOut()}>
-      <PageHeader title={heading} description={headingDescription} section={parentSection} actions={<>
+      <PageHeader title={heading} description={headingDescription} section={parentSection} leadingAction={pageBackAction} summary={documentSummary} actions={<>
         {page === "Purchases" && <Button variant="contained" startIcon={<AddIcon />} onClick={startPurchaseOrder}>Create Purchase Order</Button>}
         {page === "Sales" && <Button variant="contained" startIcon={<AddIcon />} onClick={startSalesOrder}>Create Sales Order</Button>}
         {page === "Items" && <Button variant="contained" startIcon={<AddIcon />} onClick={startItem}>Add Item</Button>}
         {page === "Suppliers" && <Button variant="contained" startIcon={<AddIcon />} onClick={startSupplier}>Add Supplier</Button>}
         {page === "Customers" && <Button variant="contained" startIcon={<AddIcon />} onClick={startCustomer}>Add Customer</Button>}
+        {page === "New Item" && <><Button onClick={() => setPage("Items")}>Cancel</Button><Button type="submit" form="item-form" variant="contained" disabled={itemSaving || units.length === 0}>{itemSaving ? "Saving…" : "Save item"}</Button></>}
+        {page === "New Supplier" && <><Button onClick={() => setPage("Suppliers")}>Cancel</Button><Button type="submit" form="supplier-form" variant="contained" disabled={supplierSaving}>{supplierSaving ? "Saving…" : "Save supplier and sites"}</Button></>}
+        {page === "New Supplier Site" && <><Button onClick={() => setPage("Suppliers")}>Cancel</Button><Button type="submit" form="supplier-site-form" variant="contained" disabled={supplierSaving || supplierRecords.length === 0}>{supplierSaving ? "Saving…" : "Save supplier site"}</Button></>}
+        {page === "New Customer" && <><Button onClick={() => setPage("Customers")}>Cancel</Button><Button type="submit" form="customer-form" variant="contained" disabled={customerSaving}>{customerSaving ? "Saving…" : "Save customer and sites"}</Button></>}
+        {page === "New Customer Site" && <><Button onClick={() => setPage("Customers")}>Cancel</Button><Button type="submit" form="customer-site-form" variant="contained" disabled={customerSaving}>{customerSaving ? "Saving…" : "Save customer site"}</Button></>}
+        {["New Purchase Order", "Edit Purchase Order"].includes(page) && <><Button onClick={() => { setEditingOrderId(null); setPage("Purchases"); }}>Cancel</Button><Button type="submit" form="purchase-order-form" variant="contained" disabled={purchaseSaving || purchaseItems.length === 0}>{purchaseSaving ? "Saving…" : editingOrderId ? "Update purchase order" : "Save purchase order"}</Button></>}
+        {["New Sales Order", "Edit Sales Order"].includes(page) && <><Button onClick={() => { setEditingSalesId(null); setPage("Sales"); }}>Cancel</Button><Button type="submit" form="sales-order-form" variant="contained" disabled={salesSaving || salesItems.length === 0}>{salesSaving ? "Saving…" : editingSalesId ? "Update sales order" : "Save sales order"}</Button></>}
         {dashboardActions}
-        {["New Purchase Order", "Edit Purchase Order", "View Purchase Order"].includes(page) && <Button startIcon={<ArrowBackIcon />} onClick={() => { setEditingOrderId(null); setPage("Purchases"); }}>Back to purchases</Button>}
-        {["New Sales Order", "Edit Sales Order", "View Sales Order"].includes(page) && <Button startIcon={<ArrowBackIcon />} onClick={() => { setEditingSalesId(null); setPage("Sales"); }}>Back to sales</Button>}
-        {["New Supplier", "New Supplier Site"].includes(page) && <Button startIcon={<ArrowBackIcon />} onClick={() => setPage("Suppliers")}>Back to suppliers</Button>}
-        {["New Customer", "New Customer Site"].includes(page) && <Button startIcon={<ArrowBackIcon />} onClick={() => setPage("Customers")}>Back to customers</Button>}
       </>} />
 
       {page === "Dashboard" && <>
@@ -586,7 +609,7 @@ export default function App() {
         <Typography variant="h6" fontWeight={700} sx={{ mb: 2 }}>Add item</Typography>
         {itemError && <Alert severity="error" sx={{ mb: 2 }}>{itemError}</Alert>}
         {units.length === 0 && !itemError && <Alert severity="info" sx={{ mb: 2 }}>Units configured for the first company will appear here. The database must contain a company and unit before you can save an item.</Alert>}
-        <Box component="form" onSubmit={saveItem}>
+        <Box component="form" id="item-form" onSubmit={saveItem}>
           <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 2 }}>
             <TextField label="Item code" value={itemForm.code} onChange={(e) => setItemForm({ ...itemForm, code: e.target.value })} required inputProps={{ maxLength: 50 }} />
             <TextField label="Item name" value={itemForm.name} onChange={(e) => setItemForm({ ...itemForm, name: e.target.value })} required inputProps={{ maxLength: 160 }} />
@@ -595,7 +618,6 @@ export default function App() {
             <TextField label="Opening stock" type="number" value={itemForm.stock} onChange={(e) => setItemForm({ ...itemForm, stock: e.target.value })} inputProps={{ min: 0, step: "0.001" }} />
             <TextField label="Minimum stock" type="number" value={itemForm.minimumStock} onChange={(e) => setItemForm({ ...itemForm, minimumStock: e.target.value })} inputProps={{ min: 0, step: "0.001" }} />
           </Box>
-          <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => setPage("Items")}>Cancel</Button><Button type="submit" variant="contained" disabled={itemSaving || units.length === 0}>{itemSaving ? "Saving..." : "Save item"}</Button></Stack>
         </Box>
       </CardContent></Card>}
 
@@ -635,7 +657,7 @@ export default function App() {
         <Typography variant="h6" fontWeight={700} sx={{ mb: 0.5 }}>Customer details</Typography>
         <Typography color="text.secondary" variant="body2" sx={{ mb: 2 }}>Customer and first site are saved together.</Typography>
         {customerFormError && <Alert severity="error" sx={{ mb: 2 }}>{customerFormError}</Alert>}
-        <Box component="form" onSubmit={saveCustomer}>
+        <Box component="form" id="customer-form" onSubmit={saveCustomer}>
           <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "repeat(2, 1fr)" }, gap: 2 }}>
             <TextField label="Customer name" value={customerForm.name} onChange={(event) => setCustomerForm({ ...customerForm, name: event.target.value })} required inputProps={{ maxLength: 160 }} />
             <TextField label="Customer GSTIN" value={customerForm.gstin} onChange={(event) => setCustomerForm({ ...customerForm, gstin: event.target.value })} inputProps={{ maxLength: 15 }} />
@@ -647,7 +669,6 @@ export default function App() {
           </Box>
           <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mt: 3, mb: 1 }}><Typography variant="subtitle1" fontWeight={700}>Customer sites</Typography><Button startIcon={<AddIcon />} onClick={() => setCustomerSites([...customerSites, blankCustomerSite()])}>Add site</Button></Stack>
           <Stack spacing={2}>{customerSites.map((site, index) => <Card variant="outlined" key={index}><CardContent sx={{ "&:last-child": { pb: 2 } }}><Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}><Typography fontWeight={600}>Site {index + 1}</Typography><IconButton aria-label="Remove site" disabled={customerSites.length === 1} onClick={() => setCustomerSites(customerSites.filter((_, i) => i !== index))}><DeleteOutlineIcon /></IconButton></Stack><SupplierSiteFields site={site} partyType="customer" onChange={(next) => setCustomerSites(customerSites.map((current, i) => i === index ? next : next.isPrimary ? { ...current, isPrimary: false } : current))} /></CardContent></Card>)}</Stack>
-          <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => setPage("Customers")}>Cancel</Button><Button type="submit" variant="contained" disabled={customerSaving}>{customerSaving ? "Saving..." : "Save customer and sites"}</Button></Stack>
         </Box>
       </CardContent></Card>}
 
@@ -655,10 +676,9 @@ export default function App() {
         <Typography variant="h6" fontWeight={700} sx={{ mb: 0.5 }}>Add site to customer</Typography>
         <Typography color="text.secondary" variant="body2" sx={{ mb: 2 }}>Add another sales, delivery, or billing location.</Typography>
         {customerFormError && <Alert severity="error" sx={{ mb: 2 }}>{customerFormError}</Alert>}
-        <Box component="form" onSubmit={saveCustomerSite}>
+        <Box component="form" id="customer-site-form" onSubmit={saveCustomerSite}>
           <TextField select label="Customer" value={siteCustomerId} onChange={(event) => setSiteCustomerId(event.target.value)} required fullWidth sx={{ mb: 2 }}>{customerRecords.map((customer) => <MenuItem key={customer.id} value={customer.id}>{customer.name}</MenuItem>)}</TextField>
           <SupplierSiteFields site={customerSiteForm} partyType="customer" onChange={setCustomerSiteForm} />
-          <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => setPage("Customers")}>Cancel</Button><Button type="submit" variant="contained" disabled={customerSaving}>{customerSaving ? "Saving..." : "Save customer and sites"}</Button></Stack>
         </Box>
       </CardContent></Card>}
 
@@ -666,7 +686,7 @@ export default function App() {
         <Typography variant="h6" fontWeight={700} sx={{ mb: 0.5 }}>Supplier details</Typography>
         <Typography color="text.secondary" variant="body2" sx={{ mb: 2 }}>Supplier and site records are saved together.</Typography>
         {supplierFormError && <Alert severity="error" sx={{ mb: 2 }}>{supplierFormError}</Alert>}
-        <Box component="form" onSubmit={saveSupplier}>
+        <Box component="form" id="supplier-form" onSubmit={saveSupplier}>
           <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "repeat(2, 1fr)" }, gap: 2 }}>
             <TextField label="Supplier name" value={supplierForm.name} onChange={(e) => setSupplierForm({ ...supplierForm, name: e.target.value })} required inputProps={{ maxLength: 160 }} />
             <TextField label="Supplier GSTIN" value={supplierForm.gstin} onChange={(e) => setSupplierForm({ ...supplierForm, gstin: e.target.value })} inputProps={{ maxLength: 15 }} />
@@ -678,7 +698,6 @@ export default function App() {
           </Box>
           <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mt: 3, mb: 1 }}><Typography variant="subtitle1" fontWeight={700}>Supplier sites</Typography><Button startIcon={<AddIcon />} onClick={() => setSupplierSites([...supplierSites, blankSite()])}>Add site</Button></Stack>
           <Stack spacing={2}>{supplierSites.map((site, index) => <Card variant="outlined" key={index}><CardContent sx={{ "&:last-child": { pb: 2 } }}><Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}><Typography fontWeight={600}>Site {index + 1}</Typography><IconButton aria-label="Remove site" disabled={supplierSites.length === 1} onClick={() => setSupplierSites(supplierSites.filter((_, i) => i !== index))}><DeleteOutlineIcon /></IconButton></Stack><SupplierSiteFields site={site} onChange={(next) => setSupplierSites(supplierSites.map((current, i) => i === index ? next : next.isPrimary ? { ...current, isPrimary: false } : current))} /></CardContent></Card>)}</Stack>
-          <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => setPage("Suppliers")}>Cancel</Button><Button type="submit" variant="contained" disabled={supplierSaving}>{supplierSaving ? "Saving..." : "Save supplier and sites"}</Button></Stack>
         </Box>
       </CardContent></Card>}
 
@@ -686,10 +705,9 @@ export default function App() {
         <Typography variant="h6" fontWeight={700} sx={{ mb: 0.5 }}>Add site to supplier</Typography>
         <Typography color="text.secondary" variant="body2" sx={{ mb: 2 }}>Add another delivery, purchasing, or payment location.</Typography>
         {supplierFormError && <Alert severity="error" sx={{ mb: 2 }}>{supplierFormError}</Alert>}
-        <Box component="form" onSubmit={saveSupplierSite}>
+        <Box component="form" id="supplier-site-form" onSubmit={saveSupplierSite}>
           <TextField select label="Supplier" value={siteSupplierId} onChange={(e) => setSiteSupplierId(e.target.value)} required fullWidth sx={{ mb: 2 }}>{supplierRecords.map((supplier) => <MenuItem key={supplier.id} value={supplier.id}>{supplier.name}</MenuItem>)}</TextField>
           <SupplierSiteFields site={siteForm} onChange={setSiteForm} />
-          <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => setPage("Suppliers")}>Cancel</Button><Button type="submit" variant="contained" disabled={supplierSaving || supplierRecords.length === 0}>{supplierSaving ? "Saving..." : "Save supplier site"}</Button></Stack>
         </Box>
       </CardContent></Card>}
 
@@ -707,7 +725,7 @@ export default function App() {
         <Typography color="text.secondary" variant="body2" sx={{ mb: 2 }}>Select a supplier and add the items, quantities, rates, and applicable tax.</Typography>
         {purchaseError && <Alert severity="error" sx={{ mb: 2 }}>{purchaseError}</Alert>}
         {purchaseItems.length === 0 && <Alert severity="info" sx={{ mb: 2 }}>Add at least one active item before creating a purchase order.</Alert>}
-        <Box component="form" onSubmit={savePurchaseOrder}>
+        <Box component="form" id="purchase-order-form" onSubmit={savePurchaseOrder}>
           <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "repeat(2, 1fr)", xl: "repeat(3, 1fr)" }, gap: 2 }}>
             <TextField label="PO number" value={purchaseForm.number} onChange={(e) => setPurchaseForm({ ...purchaseForm, number: e.target.value })} required disabled={page === "View Purchase Order"} inputProps={{ maxLength: 40 }} />
             <TextField label="Order date" type="date" value={purchaseForm.date} onChange={(e) => setPurchaseForm({ ...purchaseForm, date: e.target.value })} required disabled={page === "View Purchase Order"} InputLabelProps={{ shrink: true }} />
@@ -744,12 +762,6 @@ export default function App() {
             <Box sx={{ px: 1 }}><Typography variant="caption" color="text.secondary">Line total</Typography><Typography fontWeight={700}>{formatMoney(lineTotal(line), purchaseForm.currencyCode)}</Typography></Box>
             {page !== "View Purchase Order" && <IconButton aria-label="Remove line" disabled={purchaseLines.length === 1} onClick={() => setPurchaseLines(purchaseLines.filter((_, i) => i !== index))}><DeleteOutlineIcon /></IconButton>}
           </Box></CardContent></Card>)}</Stack>
-          <Stack spacing={0.5} alignItems="flex-end" sx={{ mt: 2 }}>
-            <Typography variant="body2" color="text.secondary">Subtotal: {formatMoney(purchaseLines.reduce((total, line) => total + lineSubtotal(line), 0), purchaseForm.currencyCode)}</Typography>
-            <Typography variant="body2" color="text.secondary">Discounts: -{formatMoney(purchaseLines.reduce((total, line) => total + lineDiscount(line), 0), purchaseForm.currencyCode)}</Typography>
-            <Typography variant="body2" color="text.secondary">Tax: {formatMoney(purchaseLines.reduce((total, line) => total + lineTax(line), 0), purchaseForm.currencyCode)}</Typography>
-            <Typography variant="h6" fontWeight={800}>Order total: {formatMoney(purchaseLines.reduce((total, line) => total + lineTotal(line), 0), purchaseForm.currencyCode)}</Typography>
-          </Stack>
           </>}
           {purchaseTab === 1 && <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "repeat(2, 1fr)" }, gap: 2, py: 1 }}>
             <TextField label="Ship-to name / organization" value={purchaseForm.shipToName} onChange={(e) => setPurchaseForm({ ...purchaseForm, shipToName: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 160 }} />
@@ -774,7 +786,6 @@ export default function App() {
               <TextField label="Postal code" value={purchaseForm.billToPostalCode} onChange={(e) => setPurchaseForm({ ...purchaseForm, billToPostalCode: e.target.value })} disabled={page === "View Purchase Order"} inputProps={{ maxLength: 12 }} />
             </Box>
           </Box>}
-          {page !== "View Purchase Order" && <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => { setEditingOrderId(null); setPage("Purchases"); }}>Cancel</Button><Button type="submit" variant="contained" disabled={purchaseSaving || purchaseItems.length === 0}>{purchaseSaving ? "Saving..." : editingOrderId ? "Update purchase order" : "Save purchase order"}</Button></Stack>}
         </Box>
       </CardContent></Card>}
 
@@ -792,7 +803,7 @@ export default function App() {
         <Typography color="text.secondary" variant="body2" sx={{ mb: 2 }}>Select a customer and add items, quantities, rates, and applicable tax.</Typography>
         {salesError && <Alert severity="error" sx={{ mb: 2 }}>{salesError}</Alert>}
         {salesItems.length === 0 && <Alert severity="info" sx={{ mb: 2 }}>Add at least one active item before creating a sales order.</Alert>}
-        <Box component="form" onSubmit={saveSalesOrder}>
+        <Box component="form" id="sales-order-form" onSubmit={saveSalesOrder}>
           <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "repeat(2, 1fr)" }, gap: 2 }}>
             <TextField label="Sales order number" value={salesForm.number} onChange={(event) => setSalesForm({ ...salesForm, number: event.target.value })} required disabled={page === "View Sales Order"} inputProps={{ maxLength: 40 }} />
             <TextField label="Order date" type="date" value={salesForm.date} onChange={(event) => setSalesForm({ ...salesForm, date: event.target.value })} required disabled={page === "View Sales Order"} InputLabelProps={{ shrink: true }} />
@@ -810,8 +821,6 @@ export default function App() {
             <Box sx={{ px: 1 }}><Typography variant="caption" color="text.secondary">Line total</Typography><Typography fontWeight={700}>{formatMoney(lineTotal(line))}</Typography></Box>
             {page !== "View Sales Order" && <IconButton aria-label="Remove line" disabled={salesLines.length === 1} onClick={() => setSalesLines(salesLines.filter((_, i) => i !== index))}><DeleteOutlineIcon /></IconButton>}
           </Box></CardContent></Card>)}</Stack>
-          <Stack direction="row" justifyContent="flex-end" sx={{ mt: 2 }}><Typography variant="h6" fontWeight={800}>Order total: {formatMoney(salesLines.reduce((total, line) => total + lineTotal(line), 0))}</Typography></Stack>
-          {page !== "View Sales Order" && <Stack direction="row" justifyContent="flex-end" spacing={1.5} sx={{ mt: 3 }}><Button onClick={() => { setEditingSalesId(null); setPage("Sales"); }}>Cancel</Button><Button type="submit" variant="contained" disabled={salesSaving || salesItems.length === 0}>{salesSaving ? "Saving..." : editingSalesId ? "Update sales order" : "Save sales order"}</Button></Stack>}
         </Box>
       </CardContent></Card>}
 

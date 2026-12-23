@@ -65,6 +65,6 @@ export function AppShell({ page, navItems, notifications, onOpenActivity, onNavi
     </AppBar>
     {!mobile && <Drawer variant="permanent" sx={{ width: 264, flexShrink: 0, "& .MuiDrawer-paper": { width: 264, boxSizing: "border-box", border: 0, backgroundColor: "#17243A", overflowX: "hidden" } }}>{sidebar}</Drawer>}
     <Drawer variant="temporary" open={mobileOpen} onClose={() => setMobileOpen(false)} ModalProps={{ keepMounted: true }} sx={{ "& .MuiDrawer-paper": { backgroundColor: "#17243A" } }}>{sidebar}</Drawer>
-    <Box component="main" sx={{ flexGrow: 1, p: { xs: 2, sm: 2.5, lg: 3.5 }, mt: "72px", minWidth: 0 }}>{children}</Box>
+    <Box component="main" sx={{ flexGrow: 1, p: { xs: 1.5, sm: 2, lg: 2.5 }, mt: "72px", minWidth: 0 }}>{children}</Box>
   </Box>;
 }

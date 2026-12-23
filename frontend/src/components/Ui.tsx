@@ -1,14 +1,18 @@
 import type { ReactNode } from "react";
 import { Box, Breadcrumbs, Card, CardContent, Typography } from "@mui/material";
 
-export function PageHeader({ title, description, section, actions }: { title: string; description: string; section?: string; actions?: ReactNode }) {
-  return <Box sx={{ display: "flex", alignItems: { xs: "flex-start", sm: "flex-end" }, justifyContent: "space-between", gap: 2, mb: 3, flexWrap: "wrap" }}>
-    <Box>
-      {section && <Breadcrumbs aria-label="breadcrumb" sx={{ mb: 0.75, fontSize: 12 }}><Typography color="text.secondary" variant="caption">{section}</Typography><Typography color="text.primary" variant="caption">{title}</Typography></Breadcrumbs>}
-      <Typography variant="h4">{title}</Typography>
-      <Typography color="text.secondary" sx={{ mt: 0.5 }}>{description}</Typography>
+export function PageHeader({ title, description, section, actions, leadingAction, summary }: { title: string; description: string; section?: string; actions?: ReactNode; leadingAction?: ReactNode; summary?: ReactNode }) {
+  return <Box sx={{ position: "sticky", top: "72px", zIndex: 1100, display: "flex", alignItems: { xs: "stretch", md: "center" }, justifyContent: "space-between", gap: { xs: 1.25, md: 2.5 }, mb: { xs: 1.75, md: 2 }, px: { xs: 1.5, sm: 2 }, py: { xs: 1.25, sm: 1.5 }, flexWrap: "wrap", border: "1px solid #DCE4EC", borderLeft: "4px solid", borderLeftColor: "primary.main", borderRadius: 2, bgcolor: "#FFFFFF", boxShadow: "0 3px 12px rgba(23,36,58,.08)" }}>
+    <Box sx={{ flex: "1 1 360px", minWidth: 0 }}>
+      {section && <Breadcrumbs aria-label="breadcrumb" sx={{ mb: 0.4, fontSize: 12 }}><Typography color="text.secondary" variant="caption">{section}</Typography><Typography color="text.primary" variant="caption">{title}</Typography></Breadcrumbs>}
+      <Typography variant="h4" sx={{ fontSize: { xs: "1.4rem", sm: "1.6rem", lg: "1.72rem" }, lineHeight: 1.15 }}>{title}</Typography>
+      <Typography color="text.secondary" sx={{ mt: 0.3, fontSize: { xs: 12.5, sm: 13 } }}>{description}</Typography>
+      {leadingAction && <Box sx={{ mt: 0.75, display: "flex", justifyContent: "flex-start" }}>{leadingAction}</Box>}
     </Box>
-    {actions && <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>{actions}</Box>}
+    {(actions || summary) && <Box sx={{ display: "flex", flexDirection: "column", alignItems: { xs: "flex-start", md: "flex-end" }, justifyContent: "center", gap: 0.4, ml: { md: "auto" }, minWidth: { md: 235 } }}>
+      {actions && <Box sx={{ display: "flex", alignItems: "center", justifyContent: { xs: "flex-start", md: "flex-end" }, gap: 0.75, flexWrap: "wrap" }}>{actions}</Box>}
+      {summary}
+    </Box>}
   </Box>;
 }
 

@@ -25,7 +25,7 @@ export function Overview({moduleKey,session}:{moduleKey:string;session:Access}){
   const po=moduleKey==="procurement",sales=moduleKey==="sales";
   const order=po?"Purchase Order":"Sales Order";
   const actions:Record<string,string[]>={
-    procurement:["po","suppliers","project-purchases"],sales:["so","customers"],
+    procurement:["po","requisitions","goods-receipts","purchase-reports","project-purchases"],sales:["so","customers"],
     inventory:["items","po","project-purchases"],production:["inventory-overview","items"],
     finance:["costing","project-reports","planning-reports"]
   };

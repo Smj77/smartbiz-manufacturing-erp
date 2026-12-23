@@ -82,9 +82,9 @@ export function AppShell({session,screen,detail,children,notifications,onOpenAct
   return <Box display="flex" minHeight="100vh">
     <Snackbar open={failed} onClose={()=>error(false)} autoHideDuration={4500} message="Could not save navigation preferences."/>
     <Drawer variant={desktop?"permanent":"temporary"} open={desktop||mobile} onClose={()=>show(false)}
-      sx={{width:desktop?width:0,flexShrink:0,"& .MuiDrawer-paper":{width,maxWidth:"95vw",border:0}}}>{sidebar}</Drawer>
+      sx={{displayPrint:"none",width:desktop?width:0,flexShrink:0,"& .MuiDrawer-paper":{width,maxWidth:"95vw",border:0}}}>{sidebar}</Drawer>
     <Box flex={1} minWidth={0}>
-      <Box component="header" sx={{display:"flex",alignItems:"center",position:"sticky",top:0,zIndex:1100,bgcolor:"white",borderBottom:"1px solid",borderColor:"divider",minHeight:58,px:{xs:1,md:2},gap:1}}>
+      <Box component="header" sx={{displayPrint:"none",display:"flex",alignItems:"center",position:"sticky",top:0,zIndex:1100,bgcolor:"white",borderBottom:"1px solid",borderColor:"divider",minHeight:58,px:{xs:1,md:2},gap:1}}>
         {!desktop&&<IconButton aria-label="Open navigation" onClick={()=>show(true)}><MenuIcon/></IconButton>}
         <Breadcrumbs aria-label="Breadcrumbs" separator="&rsaquo;" sx={{flex:1,fontSize:13}}>
           {current&&<Link component="button" underline="hover" onClick={()=>go(current.key==="reports"?"/reports":current.children[0].path)}>{current.label}</Link>}

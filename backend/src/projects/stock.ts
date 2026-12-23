@@ -26,7 +26,7 @@ const movement = z.object({
   description: z.string().trim().min(1).max(500),
   replacement: z.boolean().default(false),
 });
-async function stock(
+export async function stock(
   tx: Tx,
   a: Auth,
   projectId: string,
@@ -37,6 +37,7 @@ async function stock(
   kind: string,
   source: string,
   unreserved = false,
+  referenceType:"PROJECT"|"GRN"="PROJECT",
 ) {
   const c = a.companyId;
   const [locked] = await tx.$queryRaw<
@@ -59,7 +60,7 @@ async function stock(
   }
   await tx.$executeRaw`INSERT INTO stock_balances(company_id,item_id,warehouse_id,quantity) VALUES(${c}::uuid,${item}::uuid,${warehouse}::uuid,${delta}) ON CONFLICT(company_id,item_id,warehouse_id) DO UPDATE SET quantity=stock_balances.quantity+EXCLUDED.quantity,updated_at=now()`;
   await tx.$executeRaw`INSERT INTO inventory_transactions(id,company_id,item_id,warehouse_id,quantity_delta,unit_cost,transaction_type,reference_type,reference_id,created_by)
- VALUES(${source}::uuid,${c}::uuid,${item}::uuid,${warehouse}::uuid,${delta},${cost},${kind},'PROJECT',${projectId}::uuid,${a.userId}::uuid)`;
+ VALUES(${source}::uuid,${c}::uuid,${item}::uuid,${warehouse}::uuid,${delta},${cost},${kind},${referenceType},${projectId}::uuid,${a.userId}::uuid)`;
 }
 export async function move(tx: Tx, a: Auth, p: Project, input: unknown) {
   const v = movement.parse(input),
@@ -178,10 +179,7 @@ export async function move(tx: Tx, a: Auth, p: Project, input: unknown) {
         wh && (await tx.warehouse.findFirst({ where: { companyId, id: wh } })),
         "Select a receiving warehouse.",
       );
-      const n = await allocateNumber(tx, companyId, "GRN", today(), { prefix: "GRN", padding: 6 });
-      const lineId = randomUUID();
-      await tx.$executeRaw`INSERT INTO goods_receipts(id,company_id,purchase_order_id,receipt_number,created_by) VALUES(${eid}::uuid,${companyId}::uuid,${meta.poId}::uuid,${n},${a.userId}::uuid)`;
-      await tx.$executeRaw`INSERT INTO goods_receipt_lines(id,goods_receipt_id,item_id,warehouse_id,received_quantity,purchase_order_line_id) VALUES(${lineId}::uuid,${eid}::uuid,${item}::uuid,${wh}::uuid,${q},${r.purchaseLineId}::uuid)`;
+      const {n,lineId}=await createReceipt(tx,a,eid,meta.poId,r.purchaseLineId,item,wh,q);
       fields.warehouseId = wh;
       fields.sourceLine = lineId;
       fields.details.receipt = n;
@@ -212,8 +210,15 @@ export async function move(tx: Tx, a: Auth, p: Project, input: unknown) {
   }
   const entry = await post(tx, a, p, { ...fields, actual, commitment, reserved });
   if (["Receive", "Cancel", "Purchase return"].includes(kind) && meta.poId) {
+    await syncOrder(tx,companyId,meta.poId);
+  }
+  return entry;
+}
+
+export async function syncOrder(tx:Tx,companyId:string,poId:string){
+    const zero=new D(0);
     const lines = await tx.purchaseOrderLine.findMany({
-      where: { purchaseOrderId: meta.poId },
+      where: { purchaseOrderId: poId },
       select: { id: true, quantity: true },
     });
     const ledger = await tx.projectCost.findMany({
@@ -225,7 +230,11 @@ export async function move(tx: Tx, a: Auth, p: Project, input: unknown) {
         (l) => l.quantity,
       );
     const ordered = lines.reduce((s, l) => s.add(l.quantity), zero);
-    const net = n("Receive").minus(n("Purchase return"));
+    const [general]=await tx.$queryRaw<{qty:Prisma.Decimal}[]>`
+      SELECT coalesce(sum(t.quantity_delta),0) qty FROM inventory_transactions t
+      JOIN goods_receipts g ON g.id=t.reference_id AND g.company_id=t.company_id
+      WHERE t.company_id=${companyId}::uuid AND t.reference_type='GRN' AND g.purchase_order_id=${poId}::uuid`;
+    const net = n("Receive").minus(n("Purchase return")).add(general.qty);
     const closed = n("Cancel").add(
       sum(
         ledger.filter((l) => l.kind === "Purchase return" && !info(l).replacement),
@@ -239,7 +248,15 @@ export async function move(tx: Tx, a: Auth, p: Project, input: unknown) {
         : net.gt(0)
           ? "PART_RECEIVED"
           : "ORDERED";
-    await tx.purchaseOrder.update({ where: { companyId, id: meta.poId }, data: { status } });
-  }
-  return entry;
+    await tx.purchaseOrder.update({ where: { companyId, id: poId }, data: { status } });
+}
+
+export async function createReceipt(tx:Tx,a:Auth,eid:string,poId:string,line:string,item:string,wh:string,q:Prisma.Decimal){
+  const companyId=a.companyId;
+      const n = await allocateNumber(tx, companyId, "GRN", today(), { prefix: "GRN", padding: 6 });
+      const lineId = randomUUID();
+      await tx.$executeRaw`INSERT INTO goods_receipts(id,company_id,purchase_order_id,receipt_number,created_by) VALUES(${eid}::uuid,${companyId}::uuid,${poId}::uuid,${n},${a.userId}::uuid)`;
+      await tx.$executeRaw`INSERT INTO goods_receipt_lines(id,goods_receipt_id,item_id,warehouse_id,received_quantity,purchase_order_line_id) VALUES(${lineId}::uuid,${eid}::uuid,${item}::uuid,${wh}::uuid,${q},${line}::uuid)`;
+
+  return {n,lineId};
 }

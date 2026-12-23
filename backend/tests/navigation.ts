@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {groups, screens, forms, projectPath, resolve, visible, url} from "../../frontend/src/navigation/registry";
 
 const permissions=[...new Set([...screens.flatMap(s=>[...s.permissions,...(s.any||[])]),...Object.values(forms).map(f=>f[2])])];
-const admin={moduleAdmin:true,workforce:true,permissions,roles:["Company Admin"]};
+const admin={moduleAdmin:true,workforce:true,procurementReady:true,permissions,roles:["Company Admin"]};
 const viewer={permissions:["Purchase:view"],roles:[]};
 const id="f0413d67-26f2-4eb5-ba20-073307bc7775";
 const keys=[...groups,...screens].map(s=>s.key);
@@ -27,6 +27,7 @@ assert.equal(resolve("/settings/users",{permissions,roles:[]}),undefined);
 assert.equal(resolve("/procurement/purchase-orders/new",viewer),undefined);
 assert.equal(resolve(url("Edit Purchase Order",id),viewer),undefined);
 assert.equal(resolve("/projects/"+id+"/costing",{permissions:["Projects:view"],roles:[]}),undefined);
+assert.equal(resolve("/procurement/requisitions",{...admin,procurementReady:false}),undefined);
 assert.equal(resolve("/production",admin)?.page,"Overview");
 assert.equal(visible(admin,"BOM").length,0);
 const limited={...admin,enabledModules:["settings","masters","reports","dashboard","projects"]};

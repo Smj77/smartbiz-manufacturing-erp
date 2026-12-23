@@ -1,3 +1,4 @@
+import {procurement,procurementReady} from "./procurement";
 import {masters,presets,setDefault,workforceReady} from "./masters";
 import {overview} from "./overview";
 import {modules,applyPolicy,preferences,moduleRoutes} from "./modules";
@@ -131,7 +132,7 @@ app.get("/api/auth/me", requireAuth, async (req, res) => {
   const auth = req.smartbizAuth!;
   const user = await prisma.user.findFirst({ where: { id: auth.userId, companyId: auth.companyId }, include: { company: { select: { name: true } } } });
   if (!user) return res.status(401).json({ error: "Session is no longer valid." });
-  res.json({ user: { id: user.id, fullName: user.fullName, username: user.username, email: user.email, companyName: user.company.name }, roles: auth.roleNames.sort(), permissions: [...auth.permissions].sort(), moduleAdmin:auth.moduleAdmin,workforce:auth.moduleAdmin&&await workforceReady(prisma),enabledModules:auth.enabledModules,navigation:await preferences(prisma,auth.companyId,auth.userId) });
+  res.json({ user: { id: user.id, fullName: user.fullName, username: user.username, email: user.email, companyName: user.company.name }, roles: auth.roleNames.sort(), permissions: [...auth.permissions].sort(), procurementReady:auth.enabledModules.includes("procurement")&&await procurementReady(prisma),moduleAdmin:auth.moduleAdmin,workforce:auth.moduleAdmin&&await workforceReady(prisma),enabledModules:auth.enabledModules,navigation:await preferences(prisma,auth.companyId,auth.userId) });
   } catch {res.status(503).json({error:"Session profile unavailable."})}
 });
 
@@ -593,35 +594,25 @@ app.get("/api/purchases/:id", requirePermission("Purchase", "view"), async (req,
   }
 });
 
-app.post("/api/purchases", requirePermission("Purchase", "create"), async (req, res) => {
-  const parsed = purchaseOrderInput.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: "Enter a purchase order number, date, supplier, status, and at least one valid item line." });
-
-  try {
-    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
-    if (!company) return res.status(409).json({ error: "Create a company before adding purchase orders." });
-    const requestedIds = parsed.data.lines.map((line) => line.itemId);
-    const companyItems = await prisma.item.findMany({ where: { companyId: company.id, isActive: true, id: { in: requestedIds } }, select: { id: true } });
-    if (companyItems.length !== requestedIds.length) return res.status(400).json({ error: "One or more selected items are unavailable for this company." });
-
-    const order = await prisma.$transaction(async (tx) => {
-      let supplierId = parsed.data.supplierId;
+async function createPO(tx:Prisma.TransactionClient,auth:SmartBizAuth,data:z.infer<typeof purchaseOrderInput>){
+  const company={id:auth.companyId};
+      let supplierId = data.supplierId;
       if (supplierId) {
         const supplier = await tx.supplier.findFirst({ where: { id: supplierId, companyId: company.id, isActive: true }, select: { id: true } });
         if (!supplier) throw new Error("Select an active supplier for this company.");
       } else {
-        const supplierName = parsed.data.newSupplierName!;
+        const supplierName = data.newSupplierName!;
         const existing = await tx.supplier.findUnique({ where: { companyId_name: { companyId: company.id, name: supplierName } }, select: { id: true } });
         const supplier = existing ?? await tx.supplier.create({ data: { companyId: company.id, name: supplierName }, select: { id: true } });
         supplierId = supplier.id;
       }
 
-      if (parsed.data.supplierSiteId) {
-        const site = await tx.supplierSite.findFirst({ where: { id: parsed.data.supplierSiteId, supplierId, companyId: company.id, isActive: true }, select: { id: true } });
+      if (data.supplierSiteId) {
+        const site = await tx.supplierSite.findFirst({ where: { id: data.supplierSiteId, supplierId, companyId: company.id, isActive: true }, select: { id: true } });
         if (!site) throw new Error("Select an active site belonging to the chosen supplier.");
       }
-      if (parsed.data.warehouseId) {
-        const warehouse = await tx.warehouse.findFirst({ where: { id: parsed.data.warehouseId, companyId: company.id }, select: { id: true } });
+      if (data.warehouseId) {
+        const warehouse = await tx.warehouse.findFirst({ where: { id: data.warehouseId, companyId: company.id }, select: { id: true } });
         if (!warehouse) throw new Error("Select a warehouse belonging to this company.");
       }
 
@@ -629,37 +620,37 @@ app.post("/api/purchases", requirePermission("Purchase", "create"), async (req, 
         data: {
           companyId: company.id,
           supplierId,
-          supplierSiteId: parsed.data.supplierSiteId || null,
-          warehouseId: parsed.data.warehouseId || null,
-          poNumber: await allocate(tx,company.id,"PO",parsed.data.orderDate),
-          orderDate: new Date(`${parsed.data.orderDate}T00:00:00.000Z`),
-          expectedDate: parsed.data.expectedDate ? new Date(`${parsed.data.expectedDate}T00:00:00.000Z`) : null,
-          status: parsed.data.status,
-          buyerName: parsed.data.buyerName || null,
-          vendorReference: parsed.data.vendorReference || null,
-          currencyCode: parsed.data.currencyCode.toUpperCase(),
-          paymentTerms: parsed.data.paymentTerms || null,
-          deliveryTerms: parsed.data.deliveryTerms || null,
-          shippingMethod: parsed.data.shippingMethod || null,
-          shipToName: parsed.data.shipToName || null,
-          shipToContact: parsed.data.shipToContact || null,
-          shipToPhone: parsed.data.shipToPhone || null,
-          shipToAddress: parsed.data.shipToAddress || null,
-          shipToCity: parsed.data.shipToCity || null,
-          shipToState: parsed.data.shipToState || null,
-          shipToPostalCode: parsed.data.shipToPostalCode || null,
-          shipToCountry: parsed.data.shipToCountry || null,
-          billToName: parsed.data.billToName || null,
-          billToGstin: parsed.data.billToGstin || null,
-          billToEmail: parsed.data.billToEmail || null,
-          billToAddress: parsed.data.billToAddress || null,
-          billToCity: parsed.data.billToCity || null,
-          billToState: parsed.data.billToState || null,
-          billToPostalCode: parsed.data.billToPostalCode || null,
-          billToCountry: parsed.data.billToCountry || null,
-          notes: parsed.data.notes || null,
+          supplierSiteId: data.supplierSiteId || null,
+          warehouseId: data.warehouseId || null,
+          poNumber: await allocate(tx,company.id,"PO",data.orderDate),
+          orderDate: new Date(`${data.orderDate}T00:00:00.000Z`),
+          expectedDate: data.expectedDate ? new Date(`${data.expectedDate}T00:00:00.000Z`) : null,
+          status: data.status,
+          buyerName: data.buyerName || null,
+          vendorReference: data.vendorReference || null,
+          currencyCode: data.currencyCode.toUpperCase(),
+          paymentTerms: data.paymentTerms || null,
+          deliveryTerms: data.deliveryTerms || null,
+          shippingMethod: data.shippingMethod || null,
+          shipToName: data.shipToName || null,
+          shipToContact: data.shipToContact || null,
+          shipToPhone: data.shipToPhone || null,
+          shipToAddress: data.shipToAddress || null,
+          shipToCity: data.shipToCity || null,
+          shipToState: data.shipToState || null,
+          shipToPostalCode: data.shipToPostalCode || null,
+          shipToCountry: data.shipToCountry || null,
+          billToName: data.billToName || null,
+          billToGstin: data.billToGstin || null,
+          billToEmail: data.billToEmail || null,
+          billToAddress: data.billToAddress || null,
+          billToCity: data.billToCity || null,
+          billToState: data.billToState || null,
+          billToPostalCode: data.billToPostalCode || null,
+          billToCountry: data.billToCountry || null,
+          notes: data.notes || null,
           lines: {
-            create: parsed.data.lines.map((line) => ({
+            create: data.lines.map((line) => ({
               itemId: line.itemId,
               quantity: line.quantity,
               rate: line.rate,
@@ -672,8 +663,29 @@ app.post("/api/purchases", requirePermission("Purchase", "create"), async (req, 
         },
         include: { supplier: true, lines: { include: { item: true } } }
       });
-      const warning=await allocatePurchase(tx,req.smartbizAuth!,saved,parsed.data.lines,parsed.data.requestKey);
+      const warning=await allocatePurchase(tx,auth,saved,data.lines,data.requestKey);
       return {...saved,warning};
+
+}
+
+app.use("/api/procurement",requireModule("procurement"),procurement(prisma,async(tx,auth,input)=>{
+  const saved=await createPO(tx,auth,purchaseOrderInput.parse(input));
+  return {id:saved.id,number:saved.poNumber};
+}));
+
+app.post("/api/purchases", requirePermission("Purchase", "create"), async (req, res) => {
+  const parsed = purchaseOrderInput.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Enter a purchase order number, date, supplier, status, and at least one valid item line." });
+
+  try {
+    const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
+    if (!company) return res.status(409).json({ error: "Create a company before adding purchase orders." });
+    const requestedIds = parsed.data.lines.map((line) => line.itemId);
+    const companyItems = await prisma.item.findMany({ where: { companyId: company.id, isActive: true, id: { in: requestedIds } }, select: { id: true } });
+    if (companyItems.length !== requestedIds.length) return res.status(400).json({ error: "One or more selected items are unavailable for this company." });
+
+    const order = await prisma.$transaction(async (tx) => {
+      return createPO(tx,req.smartbizAuth!,parsed.data);
     },{timeout:20000});
 
     res.status(201).json({

@@ -1,3 +1,4 @@
+import {Buying} from "./components/Buying";
 import {MasterDirectory} from "./components/MasterDirectory";
 import {Overview} from "./components/Overview";
 import {ModuleConfiguration} from "./components/ModuleConfiguration";
@@ -656,7 +657,7 @@ export default function App() {
     onLogout={()=>{if(!projectDirty||confirm("Discard unsaved proposal changes and sign out?")){setProjectDirty(false);void signOut()}}}>
     {!route?<Box p={3}><Typography variant="h5">Screen unavailable</Typography>Check the address or contact your administrator.</Box>:
     waiting?<Box p={3}>{(route.screen.key==="po"?purchaseError:salesError)||"Loading order..."}</Box>:
-    page==="Reports"?<Box p={3}><Typography variant="h5">Report catalog</Typography>{screens.filter(s=>s.path.startsWith("/reports/")).map(s=><Button key={s.key} onClick={()=>navigate(s.path)}>{s.label}</Button>)}</Box>:<>
+    page==="Reports"?<Box p={3}><Typography variant="h5">Report catalog</Typography>{screens.filter(s=>s.path.startsWith("/reports/")||s.key==="purchase-reports").map(s=><Button key={s.key} onClick={()=>navigate(s.path)}>{s.label}</Button>)}</Box>:<>
       <PageHeader title={activeOrder?.number || (page===route.screen.page?route.screen.label:heading)} status={activeOrder?.status} description={route.screen.description?route.screen.description:route.screen.tab===10?"Manage company access and review activation history.":activeOrder ? heading : headingDescription} leadingAction={pageBackAction} actions={<>
         {page === "Purchases" && has("Purchase:create") && <Button variant="contained" startIcon={<AddIcon />} onClick={()=>setPage("New Purchase Order")}>Create Purchase Order</Button>}
         {page === "Sales" && has("Sales:create") && <Button variant="contained" startIcon={<AddIcon />} onClick={()=>setPage("New Sales Order")}>Create Sales Order</Button>}
@@ -698,6 +699,7 @@ export default function App() {
         </Card>
       </>}
       {page==="Project Management"&&session.permissions?.includes("Projects:view")&&<ProjectModule openPO={editPurchaseOrder} key={location.pathname} linked={route.id} screen={route.screen} permissions={session.permissions} onDirty={setProjectDirty}/>}
+      {page==="Buying"&&<Buying key={route.screen.key} section={route.screen.key}/>}
       {page==="Directory"&&<MasterDirectory key={route.screen.key} screen={route.screen} permissions={session.permissions}/>}
       {(page.endsWith("Purchase Order")||page.endsWith("Sales Order"))&&<>
         <datalist id="tax-options">{taxes.map(t=><option key={t.id} value={t.value}>{t.code} - {t.name}</option>)}</datalist>

@@ -1,5 +1,5 @@
 import {matchPath} from "react-router-dom";
-export type Access = {permissions:string[]; roles:string[]; enabledModules?:string[]; moduleAdmin?:boolean; workforce?:boolean; navigation?:{compact:boolean;multi:boolean}};
+export type Access = {permissions:string[]; roles:string[]; enabledModules?:string[]; moduleAdmin?:boolean; workforce?:boolean; procurementReady?:boolean; navigation?:{compact:boolean;multi:boolean}};
 export type Screen = {
   key:string; label:string; path:string; page:string; permissions:string[];
   status?:"available"|"development"|"planned"|"disabled"; entitlement?:string; description?:string; keywords?:string; aliases?:string[]; any?:string[]; admin?:boolean;
@@ -19,6 +19,7 @@ const group=(key:string,label:string,description:string,children:Screen[],depend
 function directory(key:string,label:string,description:string,keywords="",staff=false){
   return screen(key,label,"/masters/"+key,"Directory",staff?["Masters:view","Settings:view"]:["Masters:view"],{description,keywords,admin:staff});
 }
+const buying=(key:string,label:string,keywords:string,extra:string[]=[])=>screen(key,label,"/procurement/"+key,"Buying",["Purchase:view",...extra],{keywords,description:"Manage supplier sourcing, material receipts and settlements."});
 const overview=(key:string,label:string,permission:string,description:string,path="/"+key)=>
   screen(key+"-overview",label,path,"Overview",[permission+":view"],{description,entitlement:key});
 export const groups=[
@@ -40,6 +41,15 @@ export const groups=[
   ]),
   group("procurement","Procurement","Purchasing and receipts",[
     overview("procurement","Purchase Dashboard","Purchase","Order value, incoming purchases and delivery delays."),
+    buying("requisitions","Purchase Requisitions","pr material request"),
+    buying("rfqs","Request for Quotation","rfq sourcing"),
+    buying("quotations","Supplier Quotations","vendor offers"),
+    buying("comparison","Quotation Comparison","compare quotes award"),
+    buying("goods-receipts","Goods Receipts","grn receive material"),
+    buying("returns","Purchase Returns","return supplier"),
+    {...buying("invoices","Supplier Invoices","vendor bill"),any:["SupplierInvoices:create","SupplierPayments:create"]},
+    buying("payments","Supplier Payments","settlements",["SupplierPayments:create"]),
+    buying("purchase-reports","Purchase Reports","procurement report"),
     screen("po","Purchase Orders","/procurement/purchase-orders","Purchases",["Purchase:view"],{keywords:"po purchases",aliases:["/purchases"]})
   ],["masters"]),
   group("inventory","Inventory","Stock control",[overview("inventory","Inventory Dashboard","Inventory","Stock availability and recent ledger movements.")],["masters"]),
@@ -64,6 +74,7 @@ export const groups=[
   group("maintenance","Maintenance","Equipment service",[],["masters"],"planned"),
   group("finance","Finance and Expenses","Operational finance",[overview("finance","Finance Dashboard","Expenses","Recorded expenses net of reversals, attributed to the original expense date.")],["masters"]),
   group("reports","Reports and Analytics","Authorized reports",[
+    screen("catalog","Report Catalog","/reports","Reports",[]),
     project("project-reports","Project Reports","/reports/projects","Reports","new project approval report investment analysis",[...finance,"Projects:generate"]),
     project("planning-reports","Planning Reports","/reports/planning","Project Master","schedule",["Projects:generate","Projects:export"],"Planning reports")
   ]),
@@ -89,6 +100,11 @@ export function visible(access:Access, query=""){
   return groups.filter(g=>g.status==="available"&&enabled(g.key)).map(g=>({...g,children:g.children.filter(s=>
     (!["employees","resources"].includes(s.key)||access.workforce===true)&&
     (!["modules","employees","resources"].includes(s.key)||access.moduleAdmin===true)&&
+    (s.key!=="catalog"||(
+      (enabled("procurement")&&access.procurementReady&&has("Purchase:view"))||
+      (enabled("projects")&&has("Projects:view")&&has("Projects:generate")&&(has("Projects:finance")||has("Projects:export")))
+    ))&&
+    (s.page!=="Buying"||access.procurementReady===true)&&
     (s.key!=="documents"||enabled("sales")||enabled("procurement"))&&
     (s.key!=="project-purchases"||enabled("procurement"))&&
     (!(s.project||s.key==="project")||enabled("projects"))&&
@@ -140,8 +156,6 @@ export function resolve(path:string,access:Access):Route|undefined{
       }
     }
   }
-  const report=allowed.find(s=>s.path.startsWith("/reports/"));
-  if(path==="/reports"&&report)return {screen:report,page:"Reports"};
 }
 export function projectPath(s:Screen,id=""){
   return !id?s.path:s.plan?"/projects/"+id+"/"+(s.key==="planning-reports"?s.key:s.path.split("/").pop()):s.path+"/"+id;

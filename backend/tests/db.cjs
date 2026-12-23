@@ -35,6 +35,8 @@ else {
     sql(schema);
     if(!run("psql",["-XAt","-c","SELECT to_regclass('public.employees')"]).toString().trim())
       sql(require("fs").readFileSync("prisma/migrations/0004_workforce/migration.sql","utf8"));
+    if(!run("psql",["-XAt","-c","SELECT to_regclass('public.procurement_actions')"]).toString().trim())
+      sql(require("fs").readFileSync("prisma/migrations/0005_procurement/migration.sql","utf8"));
     migrate();
     migrate();
     console.log("Schema migration and repeat application passed");

@@ -342,6 +342,7 @@ async function run() {
   await other.call(cpath, "GET", undefined, 404);
   await viewer.call(cpath, "GET", undefined, 403);
   const draft = purchase("Direct");
+  draft.lines[0].quantity=8; // Six project units and two general units
   const created = await callPo("POST", { ...draft, status: "DRAFT" });
   assert.equal(created.status, 201, await created.clone().text());
   const poId = (await created.json()).id;
@@ -361,7 +362,20 @@ async function run() {
   const grn = (await totals(10, 20))[0];
   await cost("Purchase return", { parentId: grn.id, quantity: "1", replacement: true });
   await totals(5, 25);
+  const general=async(payload:object,status=200)=>{
+    const result=await fetch(url+"/api/procurement",{method:"POST",headers:{cookie:"smartbiz_session="+owner.token,"Content-Type":"application/json"},
+      body:JSON.stringify({...payload,key:randomUUID()})});
+    assert.equal(result.status,status,await result.clone().text());
+    return result.json();
+  };
+  const generalLine={action:"receive",id:direct.purchaseLineId,warehouse:warehouse.id};
+  await general({...generalLine,quantity:"3"},409);
+  const stockReceipt=await general({...generalLine,quantity:"2"});
+  await totals(5,25);
   await cost("Cancel", { parentId: direct.id, quantity: "5" });
+  assert.equal((await db.purchaseOrder.findUniqueOrThrow({where:{id:poId}})).status,"RECEIVED");
+  await general({action:"return",id:stockReceipt.id,quantity:"2",reason:"Replace"});
+  assert.equal((await db.purchaseOrder.findUniqueOrThrow({where:{id:poId}})).status,"PART_RECEIVED");
   await totals(5, 0);
   await cost("Receive", { parentId: direct.id, quantity: "1" }, owner, 409);
   const stockPo = await callPo("POST", purchase("Stock"));

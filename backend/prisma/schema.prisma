@@ -8,6 +8,9 @@ datasource db {
 }
 
 model Company {
+  documentTemplates DocumentTemplate[]
+  documentSequences DocumentSequence[]
+  documents GeneratedDocument[]
   id        String   @id @default(uuid()) @db.Uuid
   name      String   @db.VarChar(160)
   legalName String?  @map("legal_name") @db.VarChar(200)
@@ -45,6 +48,7 @@ model Company {
 }
 
 model User {
+  generatedDocuments GeneratedDocument[]
   id           String   @id @default(uuid()) @db.Uuid
   companyId    String   @map("company_id") @db.Uuid
   fullName     String   @map("full_name") @db.VarChar(120)
@@ -456,4 +460,178 @@ model SalesOrderLine {
   item         Item       @relation(fields: [itemId], references: [id])
 
   @@map("sales_order_lines")
+}
+
+model DocumentType {
+  code String @id
+  title String
+  templates DocumentTemplate[]
+  sequences DocumentSequence[]
+  documents GeneratedDocument[]
+  @@map("document_types")
+}
+
+model DocumentTemplate {
+  companyId String @map("company_id") @db.Uuid
+  kind String
+  version Int @default(1)
+  config Json
+  company Company @relation(fields:[companyId], references:[id])
+  type DocumentType @relation(fields:[kind],references:[code])
+  @@id([companyId,kind])
+  @@map("document_templates")
+}
+
+model DocumentSequence {
+  companyId String @map("company_id") @db.Uuid
+  kind String
+  fiscalYear Int @map("fiscal_year")
+  lastValue BigInt @map("last_value")
+  company Company @relation(fields:[companyId], references:[id])
+  type DocumentType @relation(fields:[kind],references:[code])
+  @@id([companyId,kind,fiscalYear])
+  @@map("document_sequences")
+}
+
+model GeneratedDocument {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId String @map("company_id") @db.Uuid
+  kind String
+  sourceId String @map("source_id") @db.Uuid
+  number String @db.VarChar(40)
+  status String
+  templateVersion Int @map("template_version")
+  snapshot Json
+  html String
+  pdf Bytes
+  checksum String
+  generatedBy String @map("generated_by") @db.Uuid
+  generatedAt DateTime @default(now()) @map("generated_at") @db.Timestamptz
+  company Company @relation(fields:[companyId], references:[id])
+  type DocumentType @relation(fields:[kind],references:[code])
+  user User @relation(fields:[generatedBy,companyId],references:[id,companyId])
+  @@index([companyId,kind,sourceId,generatedAt],map:"document_lookup")
+  @@map("generated_documents")
+}
+
+model ProjectConfig {
+ companyId String @map("company_id") @db.Uuid
+ version Int
+ data Json
+ actor String @db.Uuid
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+ @@id([companyId,version])
+ @@map("project_settings")
+}
+
+model Proposal {
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @map("company_id") @db.Uuid
+ number String
+ owner String @db.Uuid
+ status String @default("Draft")
+ revision Int @default(1)
+ version Int @default(1)
+ name String
+ department String
+ type String
+ amount Decimal @db.Decimal(20,2)
+ manager String? @db.Uuid
+ sponsor String? @db.Uuid
+ customer String? @db.Uuid
+ data Json
+ currentRole String? @map("current_role") @db.Uuid
+ stage Int @default(0)
+ updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+ revisions ProposalRevision[]
+ history ProjectDecision[]
+ files ProposalFile[]
+ project Project?
+ @@unique([companyId,number])
+ @@unique([companyId,id])
+ @@index([companyId,status,currentRole])
+ @@index([companyId,owner,updatedAt])
+ @@map("project_proposals")
+}
+
+model ProposalRevision {
+ companyId String @map("company_id") @db.Uuid
+ proposalId String @map("proposal_id") @db.Uuid
+ revision Int
+ snapshot Json
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+ proposal Proposal @relation(fields:[companyId,proposalId],references:[companyId,id],onDelete:Restrict)
+ @@id([companyId,proposalId,revision])
+ @@map("project_proposal_revisions")
+}
+
+model ProjectDecision {
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @map("company_id") @db.Uuid
+ proposalId String @map("proposal_id") @db.Uuid
+ revision Int
+ version Int
+ actor String @db.Uuid
+ name String
+ stage String
+ action String
+ comment String
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+ proposal Proposal @relation(fields:[companyId,proposalId],references:[companyId,id],onDelete:Restrict)
+ @@unique([companyId,proposalId,version])
+ @@map("project_approval_history")
+}
+
+model ProposalFile {
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @map("company_id") @db.Uuid
+ proposalId String @map("proposal_id") @db.Uuid
+ revision Int
+ name String
+ mime String
+ content Bytes
+ actor String @db.Uuid
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+ proposal Proposal @relation(fields:[companyId,proposalId],references:[companyId,id],onDelete:Restrict)
+ @@index([companyId,proposalId])
+ @@map("proposal_files")
+}
+
+model Project {
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @map("company_id") @db.Uuid
+ proposalId String @map("proposal_id") @db.Uuid
+ code String
+ status String @default("Planned")
+ version Int @default(1)
+ name String
+ type String
+ department String
+ manager String @db.Uuid
+ sponsor String @db.Uuid
+ customer String? @db.Uuid
+ plannedStart DateTime @map("planned_start") @db.Date
+ plannedEnd DateTime @map("planned_end") @db.Date
+ actualStart DateTime? @map("actual_start") @db.Date
+ actualEnd DateTime? @map("actual_end") @db.Date
+ investment Decimal @db.Decimal(20,2)
+ currency String
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+ proposal Proposal @relation(fields:[companyId,proposalId],references:[companyId,id],onDelete:Restrict)
+ members ProjectMember[]
+ @@unique([companyId,id])
+ @@unique([companyId,proposalId])
+ @@unique([companyId,code])
+ @@index([companyId,status,manager])
+ @@map("projects")
+}
+model ProjectMember {
+ companyId String @map("company_id") @db.Uuid
+ projectId String @map("project_id") @db.Uuid
+ userId String @map("user_id") @db.Uuid
+ project Project @relation(fields:[companyId,projectId],references:[companyId,id],onDelete:Restrict)
+ @@id([companyId,projectId,userId])
+ @@index([companyId,userId])
+ @@map("project_members")
 }

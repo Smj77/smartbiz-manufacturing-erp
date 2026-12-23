@@ -1,0 +1,52 @@
+﻿require("dotenv").config();
+const { execFileSync } = require("node:child_process");
+const url = new URL(process.env.DATABASE_URL);
+const test = "smartbiz_docs_test_" + process.pid;
+function run(program, args = [], input, db = test) {
+  return execFileSync(program, args, {
+    input,
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "inherit"],
+    env: {
+      ...process.env,
+      PGOPTIONS: "-c client_min_messages=warning",
+      PGHOST: url.hostname,
+      PGUSER: decodeURIComponent(url.username),
+      PGPASSWORD: decodeURIComponent(url.password),
+      PGPORT: url.port || "5432",
+      PGDATABASE: db,
+    },
+  });
+}
+const sql = (query, db) => run("psql", ["-X", "-v", "ON_ERROR_STOP=1", "-q"], query, db);
+const migrate = (db) =>
+  sql(
+    require("fs")
+      .readFileSync("../database/add_document_management.sql", "utf8")
+      .replace(/^\uFEFF/, ""),
+    db,
+  );
+if (process.argv[2] === "apply") migrate(url.pathname.slice(1));
+else {
+  const source = url.pathname.slice(1);
+  const schema = run("pg_dump", ["--schema-only", "--no-owner", "--no-acl"], undefined, source);
+  run("createdb", [test], undefined, source);
+  try {
+    sql(schema);
+    migrate();
+    migrate();
+    console.log("Schema migration and repeat application passed");
+    if (process.argv[2] === "test") {
+      url.pathname = "/" + test;
+      execFileSync(process.execPath, ["--import", "tsx", "tests/documents.ts"], {
+        stdio: "inherit",
+        env: { ...process.env, DATABASE_URL: url.href },
+      });
+    }
+  } catch (e) {
+    if (e.status) process.exitCode = e.status;
+    else throw e;
+  } finally {
+    run("dropdb", ["--force", test], undefined, source);
+  }
+}

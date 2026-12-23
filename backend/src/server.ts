@@ -1,3 +1,7 @@
+import { projects } from "./projects/routes";
+import { documents } from "./documents/routes";
+import { allocate } from "./documents/config";
+import { amounts } from "./documents/data";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -13,7 +17,7 @@ const app = express();
 const prisma = new PrismaClient();
 app.use(helmet());
 app.use(cors({ origin: process.env.FRONTEND_ORIGIN?.split(",") ?? ["http://localhost:5173", "http://127.0.0.1:5173"], credentials: true }));
-app.use(express.json());
+app.use(express.json({limit:"160kb"}));
 
 type SmartBizAuth = { userId: string; companyId: string; sessionId: string; permissions: Set<string>; roleNames: string[] };
 declare global { namespace Express { interface Request { smartbizAuth?: SmartBizAuth } } }
@@ -125,6 +129,9 @@ app.use("/api", (req, res, next) => {
   return requireAuth(req, res, next);
 });
 
+app.use("/api/projects",projects(prisma));
+app.use("/api/documents", documents(prisma));
+
 const itemTypes = {
   "Raw Material": "RAW_MATERIAL",
   "Finished Good": "FINISHED_GOOD",
@@ -144,7 +151,7 @@ const itemInput = z.object({
 const optionalEmail = z.preprocess((value) => value === "" ? undefined : value, z.string().trim().email().max(160).optional());
 
 const purchaseOrderInput = z.object({
-  poNumber: z.string().trim().min(1).max(40),
+  poNumber: z.string().trim().max(40).optional(),
   orderDate: z.string().date(),
   status: z.enum(["DRAFT", "ORDERED"]),
   supplierId: z.string().uuid().optional(),
@@ -186,7 +193,7 @@ const purchaseOrderInput = z.object({
 }).refine((data) => Boolean(data.supplierId) !== Boolean(data.newSupplierName), "Select an existing supplier or enter a new supplier name.");
 
 const salesOrderInput = z.object({
-  orderNumber: z.string().trim().min(1).max(40),
+  orderNumber: z.string().trim().max(40).optional(),
   orderDate: z.string().date(),
   status: z.enum(["DRAFT", "ORDERED"]),
   customerId: z.string().uuid().optional(),
@@ -570,7 +577,7 @@ app.post("/api/purchases", requirePermission("Purchase", "create"), async (req, 
           supplierId,
           supplierSiteId: parsed.data.supplierSiteId || null,
           warehouseId: parsed.data.warehouseId || null,
-          poNumber: parsed.data.poNumber,
+          poNumber: await allocate(tx,company.id,"PO",parsed.data.orderDate),
           orderDate: new Date(`${parsed.data.orderDate}T00:00:00.000Z`),
           expectedDate: parsed.data.expectedDate ? new Date(`${parsed.data.expectedDate}T00:00:00.000Z`) : null,
           status: parsed.data.status,
@@ -605,7 +612,7 @@ app.post("/api/purchases", requirePermission("Purchase", "create"), async (req, 
               taxPercent: line.taxPercent,
               discountPercent: line.discountPercent,
               expectedDate: line.expectedDate ? new Date(`${line.expectedDate}T00:00:00.000Z`) : null,
-              lineTotal: Math.round((line.quantity * line.rate * (1 - line.discountPercent / 100) * (1 + line.taxPercent / 100) + Number.EPSILON) * 100) / 100
+              lineTotal: amounts(line.quantity, line.rate, line.taxPercent, line.discountPercent).total
             }))
           }
         },
@@ -669,12 +676,12 @@ app.put("/api/purchases/:id", requirePermission("Purchase", "edit"), async (req,
       }
 
       return tx.purchaseOrder.update({
-        where: { id: existingOrder.id },
+        where: { id: existingOrder.id, companyId: company.id, status: "DRAFT" },
         data: {
           supplierId,
           supplierSiteId: parsed.data.supplierSiteId || null,
           warehouseId: parsed.data.warehouseId || null,
-          poNumber: parsed.data.poNumber,
+          poNumber: existingOrder.poNumber,
           orderDate: new Date(`${parsed.data.orderDate}T00:00:00.000Z`),
           expectedDate: parsed.data.expectedDate ? new Date(`${parsed.data.expectedDate}T00:00:00.000Z`) : null,
           status: parsed.data.status,
@@ -710,7 +717,7 @@ app.put("/api/purchases/:id", requirePermission("Purchase", "edit"), async (req,
               taxPercent: line.taxPercent,
               discountPercent: line.discountPercent,
               expectedDate: line.expectedDate ? new Date(`${line.expectedDate}T00:00:00.000Z`) : null,
-              lineTotal: Math.round((line.quantity * line.rate * (1 - line.discountPercent / 100) * (1 + line.taxPercent / 100) + Number.EPSILON) * 100) / 100
+              lineTotal: amounts(line.quantity, line.rate, line.taxPercent, line.discountPercent).total
             }))
           }
         },
@@ -795,7 +802,7 @@ app.post("/api/sales", requirePermission("Sales", "create"), async (req, res) =>
         const existing = await tx.customer.findUnique({ where: { companyId_name: { companyId: company.id, name } }, select: { id: true } });
         customerId = (existing ?? await tx.customer.create({ data: { companyId: company.id, name }, select: { id: true } })).id;
       }
-      return tx.salesOrder.create({ data: { companyId: company.id, customerId, orderNumber: parsed.data.orderNumber, orderDate: new Date(`${parsed.data.orderDate}T00:00:00.000Z`), status: parsed.data.status, notes: parsed.data.notes || null, lines: { create: parsed.data.lines.map((line) => ({ itemId: line.itemId, quantity: line.quantity, rate: line.rate, taxPercent: line.taxPercent, lineTotal: Math.round((line.quantity * line.rate * (1 + line.taxPercent / 100) + Number.EPSILON) * 100) / 100 })) } }, include: { customer: true, lines: { include: { item: true } } } });
+      return tx.salesOrder.create({ data: { companyId: company.id, customerId, orderNumber: await allocate(tx,company.id,"SO",parsed.data.orderDate), orderDate: new Date(`${parsed.data.orderDate}T00:00:00.000Z`), status: parsed.data.status, notes: parsed.data.notes || null, lines: { create: parsed.data.lines.map((line) => ({ itemId: line.itemId, quantity: line.quantity, rate: line.rate, taxPercent: line.taxPercent, lineTotal: amounts(line.quantity, line.rate, line.taxPercent).total })) } }, include: { customer: true, lines: { include: { item: true } } } });
     });
     res.status(201).json({ id: order.id, number: order.orderNumber, customer: order.customer.name, date: order.orderDate.toISOString().slice(0, 10), status: order.status, lines: order.lines.map((line) => ({ itemId: line.itemId, code: line.item.itemCode, name: line.item.name, quantity: Number(line.quantity), rate: Number(line.rate), taxPercent: Number(line.taxPercent), total: Number(line.lineTotal) })), total: order.lines.reduce((sum, line) => sum + Number(line.lineTotal), 0) });
   } catch (error) {
@@ -828,7 +835,7 @@ app.put("/api/sales/:id", requirePermission("Sales", "edit"), async (req, res) =
         const match = await tx.customer.findUnique({ where: { companyId_name: { companyId: company.id, name } }, select: { id: true } });
         customerId = (match ?? await tx.customer.create({ data: { companyId: company.id, name }, select: { id: true } })).id;
       }
-      return tx.salesOrder.update({ where: { id: existing.id }, data: { customerId, orderNumber: parsed.data.orderNumber, orderDate: new Date(`${parsed.data.orderDate}T00:00:00.000Z`), status: parsed.data.status, notes: parsed.data.notes || null, lines: { deleteMany: {}, create: parsed.data.lines.map((line) => ({ itemId: line.itemId, quantity: line.quantity, rate: line.rate, taxPercent: line.taxPercent, lineTotal: Math.round((line.quantity * line.rate * (1 + line.taxPercent / 100) + Number.EPSILON) * 100) / 100 })) } }, include: { customer: true, lines: { include: { item: true } } } });
+      return tx.salesOrder.update({ where: { id: existing.id, companyId: company.id, status: "DRAFT" }, data: { customerId, orderNumber: existing.orderNumber, orderDate: new Date(`${parsed.data.orderDate}T00:00:00.000Z`), status: parsed.data.status, notes: parsed.data.notes || null, lines: { deleteMany: {}, create: parsed.data.lines.map((line) => ({ itemId: line.itemId, quantity: line.quantity, rate: line.rate, taxPercent: line.taxPercent, lineTotal: amounts(line.quantity, line.rate, line.taxPercent).total })) } }, include: { customer: true, lines: { include: { item: true } } } });
     });
     res.json({ id: order.id, number: order.orderNumber, customer: order.customer.name, date: order.orderDate.toISOString().slice(0, 10), status: order.status, lines: order.lines.map((line) => ({ itemId: line.itemId, code: line.item.itemCode, name: line.item.name, quantity: Number(line.quantity), rate: Number(line.rate), taxPercent: Number(line.taxPercent), total: Number(line.lineTotal) })), total: order.lines.reduce((sum, line) => sum + Number(line.lineTotal), 0) });
   } catch (error) {
@@ -1344,4 +1351,5 @@ app.get("/api/settings/system", requirePermission("Settings", "view"), async (re
 });
 
 const port = Number(process.env.PORT ?? 4000);
-app.listen(port, () => console.log(`SmartBiz API listening on http://localhost:${port}`));
+export { app };
+if (require.main === module) app.listen(port, () => console.log(`SmartBiz API listening on http://localhost:${port}`));

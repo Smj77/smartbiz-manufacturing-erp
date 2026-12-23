@@ -5,6 +5,8 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
+    "test:projects": "tsc --strict --noEmit --target ES2022 --module commonjs --esModuleInterop --skipLibCheck tests/projects.ts && node tests/projects.cjs",
+    "test:documents": "tsc --strict --noEmit --target ES2022 --module commonjs --esModuleInterop --skipLibCheck tests/documents.ts && node tests/db.cjs test",
     "start": "node dist/server.js",
     "prisma:generate": "prisma generate",
     "admin:bootstrap": "tsx src/bootstrap-admin.ts"
@@ -13,8 +15,11 @@
     "@prisma/client": "^6.0.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
+    "exceljs": "^4.4.0",
     "express": "^4.21.2",
+    "handlebars": "^4.7.10",
     "helmet": "^8.0.0",
+    "playwright-core": "^1.66.1",
     "zod": "^3.24.1"
   },
   "devDependencies": {

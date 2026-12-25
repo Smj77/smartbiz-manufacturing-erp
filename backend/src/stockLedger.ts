@@ -45,7 +45,7 @@ export async function receiptTrace(tx:Tx,c:string,id:string):Promise<Trace>{
 // All postings run inside their caller's transaction. Unallocated outflows must respect both reservation sources.
 export async function stock(
   tx:Tx,a:Auth,reference:string|null,item:string,warehouse:string,delta:Prisma.Decimal,cost:Prisma.Decimal,
-  kind:string,source:string,unreserved=false,referenceType:"PROJECT"|"GRN"|"INVENTORY"|"OPENING_BALANCE"="PROJECT",t:Trace=plain
+  kind:string,source:string,unreserved=false,referenceType:"MAINTENANCE"|"PRODUCTION"|"SALES"|"PROJECT"|"GRN"|"INVENTORY"|"OPENING_BALANCE"="PROJECT",t:Trace=plain
 ){
   const c=a.companyId;
   check(!delta.isZero()&&delta.decimalPlaces()<=3,"Enter a non-zero quantity with at most three decimal places.");

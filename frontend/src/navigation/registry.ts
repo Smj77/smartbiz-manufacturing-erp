@@ -1,5 +1,5 @@
 import {matchPath} from "react-router-dom";
-export type Access = {permissions:string[]; roles:string[]; enabledModules?:string[]; moduleAdmin?:boolean; workforce?:boolean; inventoryReady?:boolean; procurementReady?:boolean; navigation?:{compact:boolean;multi:boolean}};
+export type Access = {permissions:string[]; roles:string[]; enabledModules?:string[]; moduleAdmin?:boolean; workforce?:boolean; operationsReady?:boolean; inventoryReady?:boolean; procurementReady?:boolean; navigation?:{compact:boolean;multi:boolean}};
 export type ModuleKey = "dashboard"|"masters"|"procurement"|"inventory"|"production"|"sales"|
   "projects"|"quality"|"maintenance"|"finance"|"reports"|"settings";
 type FeatureStatus = "available"|"development"|"planned"|"disabled";
@@ -24,13 +24,14 @@ const group=(key:ModuleKey,label:string,description:string,children:Definition[]
     description:child.description??description,
     report:reportKeys.has(child.key)
   }))});
-const reportKeys=new Set(["purchase-reports","inventory-reports","project-reports","planning-reports"]);
+const reportKeys=new Set(["operations-report","purchase-reports","inventory-reports","project-reports","planning-reports"]);
 function directory(key:string,label:string,description:string,keywords="",staff=false){
   return screen(key,label,"/masters/"+key,"Directory",staff?["Masters:view","Settings:view"]:["Masters:view"],{description,keywords,admin:staff});
 }
 const buying=(key:string,label:string,keywords:string,extra:string[]=[])=>screen(key,label,"/procurement/"+key,"Buying",["Purchase:view",...extra],{keywords,description:"Manage supplier sourcing, material receipts and settlements."});
 const inventory=(key:string,label:string,keywords:string,description:string)=>
   screen(key,label,"/inventory/"+key,"Inventory",["Inventory:view"],{keywords,description});
+const operations=(key:string,label:string,grant:string)=>screen(key+"-operations",label,"/"+key+"/operations","Operations",key==="sales"?["Sales:view","SalesFulfillment:view"]:[grant+":view"]);
 const overview=(key:ModuleKey,label:string,permission:string,description:string,path="/"+key)=>
   screen(key+"-overview",label,path,"Overview",[permission+":view"],{description,entitlement:key});
 export const groups=[
@@ -79,9 +80,10 @@ export const groups=[
     inventory("valuation","Inventory Valuation","standard cost","Value stock at current standard cost in company currency."),
     inventory("inventory-reports","Inventory Reports","export excel report","Review stock, valuation and movement history.")
   ],["masters"]),
-  group("production","Production","Manufacturing orders",[overview("production","Production Dashboard","Production","Production schedules, material requirements and recorded losses.")],["masters","inventory"]),
+  group("production","Production","Manufacturing orders",[overview("production","Production Dashboard","Production","Production schedules, material requirements and recorded losses."),operations("production","Production Orders & BOM","Production")],["masters","inventory"]),
   group("sales","Sales","Customer orders",[
     overview("sales","Sales Dashboard","Sales","Confirmed order value, drafts and six months of order activity.","/sales/dashboard"),
+    operations("sales","Dispatch & Billing","Sales"),
     screen("so","Sales Orders","/sales/sales-orders","Sales",["Sales:view"],{keywords:"so customer orders",aliases:["/sales"]})
   ],["masters"]),
   group("projects","Project Management","Investment and execution",[
@@ -96,10 +98,11 @@ export const groups=[
     project("project-purchases","Project Procurement","/projects/procurement","Project Master","grn goods receipts returns",[...costs,"Purchase:view"],"Procurement"),
     project("costing","Project Costing","/projects/costing","Project Master","expenses",costs,"Costs")
   ],["masters"]),
-  group("quality","Quality Management","Inspection and corrective action",[],["masters"],"planned"),
-  group("maintenance","Maintenance","Equipment service",[],["masters"],"planned"),
-  group("finance","Finance and Expenses","Operational finance",[overview("finance","Finance Dashboard","Expenses","Operational expenses and authorized supplier balances by currency.")],["masters"]),
+  group("quality","Quality Management","Inspection and corrective action",[operations("quality","Inspections & Corrections","Quality")],["masters"]),
+  group("maintenance","Maintenance","Equipment service",[operations("maintenance","Equipment & Service","Maintenance")],["masters"]),
+  group("finance","Finance and Expenses","Operational finance",[overview("finance","Finance Dashboard","Expenses","Operational expenses and authorized supplier balances by currency."),operations("finance","Journal & Trial Balance","Journals")],["masters"]),
   group("reports","Reports and Analytics","Authorized reports",[
+    screen("operations-report","Operations Summary","/reports/operations","OperationsReport",[]),
     screen("catalog","Report Catalog","/reports","Reports",[]),
     project("project-reports","Project Reports","/reports/projects","Reports","new project approval report investment analysis report",[...finance,"Projects:generate"]),
     project("planning-reports","Planning Reports","/reports/planning","Project Master","schedule",["Projects:generate","Projects:export"],"Planning reports")
@@ -143,6 +146,8 @@ export function visible(access:Access, query=""){
   const authorized=groups.filter(g=>g.status==="available"&&enabled(g.key)&&g.dependencies.every(enabled))
     .map(g=>({...g,children:g.children.filter(s=>
     (!["employees","resources"].includes(s.key)||access.workforce===true)&&
+    (s.page!=="OperationsReport"||access.operationsReady===true&&groups.some(source=>enabled(source.key)&&source.dependencies.every(enabled)&&source.children.some(child=>child.page==="Operations"&&child.permissions.every(has))))&&
+    (s.page!=="Operations"||access.operationsReady===true)&&
     (s.page!=="Inventory"||access.inventoryReady===true)&&
     (s.page!=="Buying"||access.procurementReady===true)&&
     (s.key!=="documents"||enabled("sales")||enabled("procurement"))&&

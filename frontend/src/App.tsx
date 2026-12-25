@@ -1,3 +1,5 @@
+import {OperationsReport} from "./components/OperationsReport";
+import {Operations} from "./components/Operations";
 import {Inventory} from "./components/Inventory";
 import {Buying} from "./components/Buying";
 import {MasterDirectory} from "./components/MasterDirectory";
@@ -723,6 +725,8 @@ export default function App() {
         </Card>
       </>}
       {page==="Project Management"&&session.permissions?.includes("Projects:view")&&<ProjectModule openPO={editPurchaseOrder} key={location.pathname} linked={route.id} screen={route.screen} permissions={session.permissions} onDirty={setProjectDirty}/>}
+      {page==="OperationsReport"&&<OperationsReport/>}
+      {page==="Operations"&&<Operations key={route.screen.key} area={route.screen.parentKey} title={route.screen.label}/>}
       {page==="Inventory"&&<Inventory key={route.screen.key} section={route.screen.key} session={session}/>}
       {page==="Buying"&&<Buying tracking={!!session.inventoryReady} key={route.screen.key} section={route.screen.key}/>}
       {page==="Directory"&&<MasterDirectory key={route.screen.key} screen={route.screen} permissions={session.permissions}/>}

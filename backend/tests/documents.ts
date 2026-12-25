@@ -274,7 +274,7 @@ async function test() {
     await grant("Dashboard","view");
     const state=async()=>await (await req("modules","GET")).json();
     assert.equal((await state()).items.length,12);
-    for(const key of ["masters","settings","maintenance","unknown"])
+    for(const key of ["masters","settings","unknown"])
       await req("modules/"+key,"PUT",{enabled:true,version:0},409);
     await req("modules/sales","PUT",{companyId:other.id,enabled:false,version:0},400);
     await req("modules/navigation","PUT",{compact:true,multi:false});
@@ -609,6 +609,92 @@ async function test() {
     }
     console.log("Partner reuse, contact edits, stale writes, sales price defaults and reorder settings passed");
     await page.setContent(initial);
+    async function op(area:string,action:string,data:object,status=200){
+      const request=randomUUID();
+      await req("operations/"+area,"POST",{request,action,reference:request,...data},status);
+      return request;
+    }
+    await req("operations/quality","GET",{},403);
+    for(const name of ["Quality","Maintenance","Journals","SalesFulfillment"])await grant(name,"view");
+    for(const name of ["Quality","Maintenance","Journals","SalesFulfillment","Production"])await grant(name,"create");
+    const failed=await op("quality","Inspect",{item:item.id,stage:"Final",batch:"Lot 1",result:"Fail",description:"Leak"});
+    const fix=await op("quality","Correct",{parent:failed,description:"Replace seal"});
+    await op("quality","Verify",{parent:fix,description:"Checked"},403);
+    const machine=await op("maintenance","Register",{equipment:"Lathe",location:"Shop"});
+    const job=await op("maintenance","Schedule",{parent:machine,due:today,description:"Oil change"});
+    await move("receipt",{...loc,quantity:"2",cost:"12.50"});
+    await op("maintenance","Spare",{parent:job,...loc,quantity:"2"});
+    await op("maintenance","Service",{parent:job,technician:"A",description:"Done"});
+    await op("maintenance","Spare",{parent:job,...loc,quantity:"1"},409);
+    await op("finance","Expense",{category:"Tools",credit:"Bank",creditClass:"Asset",date:today,description:"Drill",amount:"42.05"});
+    const ledger=await (await req("operations/finance","GET")).json();
+    assert.deepEqual(ledger.balances.map((b:any)=>Number(b.balance)),[-42.05,42.05]);
+    const journal={date:today,debit:"Bank",debitClass:"Asset",credit:"Fees",creditClass:"Income",amount:"50",description:"Work"};
+    await op("finance","Journal",{...journal,debitClass:"Liability"},409);
+    await op("finance","Journal",journal);
+    await move("receipt",{...loc,quantity:"6",cost:"12.50"});
+    const plan=await op("production","Plan",{product:item.id,start:today,end:today,quantity:"4",routing:"Assemble",materials:[{item:part.id,quantity:"5"}]});
+    await op("production","Release",{parent:plan});
+    await op("production","Issue",{parent:plan,warehouse:foreignWh.id},400);
+    await op("production","Issue",{parent:plan,warehouse:wh});
+    await op("production","Finish",{parent:plan,warehouse:wh,rejects:"5",waste:"0"},400);
+    await op("production","Finish",{parent:plan,warehouse:wh,rejects:"1",waste:"1"});
+    await op("production","Finish",{parent:plan,warehouse:wh,rejects:"0",waste:"0"},409);
+    await db.applicationSetting.upsert({where:{companyId_category_key:{companyId,category:"production",key:"issuePolicy"}},create:{companyId,category:"production",key:"issuePolicy",value:"backflush"},update:{value:"backflush"}});
+    const automatic=await op("production","Plan",{product:item.id,start:today,end:today,quantity:"1",routing:"Pack",materials:[{item:part.id,quantity:"1"}]});
+    await op("production","Release",{parent:automatic});
+    await op("production","Issue",{parent:automatic,warehouse:wh},409);
+    await op("production","Finish",{parent:automatic,warehouse:wh,rejects:"0",waste:"0"});
+    const posted=await db.$queryRaw<{n:number}[]>`SELECT count(*)::int n FROM inventory_transactions WHERE reference_id=${automatic}::uuid AND reference_type='PRODUCTION'`;
+    assert.equal(posted[0].n,2);
+    const replay={request:randomUUID(),reference:"QA-1",action:"Inspect",item:item.id,stage:"Incoming",batch:"B",result:"Pass",description:"Checked"};
+    await Promise.all([req("operations/quality","POST",replay),req("operations/quality","POST",replay)]);
+    await req("operations/quality","POST",{...replay,batch:"C"},409);
+    const qa=await (await req("operations/quality","GET")).json();
+    assert.equal(qa.events.filter((e:any)=>e.reference==="QA-1").length,1);
+    const sale=await (await req("sales","POST",{orderDate:today,status:"ORDERED",newCustomerName:"Test customer",lines},201)).json();
+    const dispatch=await op("sales","Dispatch",{order:sale.id,warehouse:wh});
+    await op("sales","Dispatch",{order:sale.id,warehouse:wh},409);
+    await op("sales","Return",{parent:dispatch,description:"Rejected"});
+    await op("sales","Return",{parent:dispatch,description:"Rejected"},409);
+    const replacement=await (await req("sales","POST",{orderDate:today,status:"ORDERED",newCustomerName:"Test customer",lines},201)).json();
+    const shipped=await op("sales","Dispatch",{order:replacement.id,warehouse:wh});
+    const billing=await op("sales","Invoice",{parent:shipped});
+    await op("sales","Collect",{parent:billing,amount:"9999"},409);
+    await op("sales","Collect",{parent:billing,amount:"10"});
+    const receivable=(await (await req("operations/sales","GET")).json()).receivables[0];
+    assert.equal(Number(receivable.tax),36);
+    assert.equal(Number(receivable.balance),226);
+    await req("operations/sales/"+billing+"/pdf","GET",{},403);
+    await grant("SalesFulfillment","export");
+    for(const key of [billing,dispatch]){
+      const file=await req("operations/sales/"+key+"/pdf","GET");
+      assert.equal(Buffer.from(await file.arrayBuffer()).subarray(0,4).toString(),"%PDF");
+    }
+    for(const area of ["production","sales","quality","maintenance","finance"]){
+      await page.goto(url+"/"+area+"/operations");
+      await page.getByText(/^Activity/).last().waitFor({timeout:5000});
+      if(area==="finance")await page.getByText(/Net 7\.95/).waitFor({timeout:5000});
+      if(area==="maintenance"){
+        await page.getByRole("button",{name:"Register",exact:true}).click();
+        await page.getByLabel(/Unique reference/).fill("EQUIP-02");
+        await page.getByLabel(/^Equipment/).fill("Lathe 2");
+        await page.getByLabel(/^Location/).fill("Shop");
+        await page.getByRole("button",{name:"Post register"}).click();
+        await page.getByText("EQUIP-02",{exact:true}).waitFor({timeout:5000});
+        await page.getByLabel("Through (UTC)").fill("2000-01-01");
+        await page.getByText("No matching records.").waitFor({timeout:5000});
+        await page.getByRole("button",{name:"Clear dates"}).click();
+        await page.getByText("EQUIP-02",{exact:true}).waitFor({timeout:5000});
+      }
+    }
+    const operationsTotals=await (await req("operations/summary","GET")).json();
+    assert.equal(operationsTotals.rows.find((r:any)=>r.action==="Inspect").open,1);
+    assert.equal(operationsTotals.rows.find((r:any)=>r.action==="Plan").open,0);
+    assert.equal(Number(operationsTotals.rows.find((r:any)=>r.action==="Invoice").outstanding),226);
+    await page.goto(url+"/reports/operations");
+    await page.getByText("Outstanding 226.00 INR").waitFor({timeout:5000});
+    console.log("Operations workflow, stock, balances, access and browser checks passed");
     await page.screenshot({ path: join(tmpdir(), "smartbiz-order-test.png") });
   } finally {
     await browser.close();

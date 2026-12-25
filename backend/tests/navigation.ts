@@ -3,7 +3,7 @@ import {groups, screens, forms, projectPath, resolve, visible, url} from "../../
 
 const permissions=[...new Set([...screens.flatMap(s=>[...s.permissions,...(s.any||[])]),...Object.values(forms).map(f=>f[2])])];
 const enabledModules=groups.map(g=>g.key);
-const admin={enabledModules,inventoryReady:true,moduleAdmin:true,workforce:true,procurementReady:true,permissions,roles:["Company Admin"]};
+const admin={operationsReady:true,enabledModules,inventoryReady:true,moduleAdmin:true,workforce:true,procurementReady:true,permissions,roles:["Company Admin"]};
 const viewer={enabledModules,permissions:["Purchase:view"],roles:[]};
 const id="f0413d67-26f2-4eb5-ba20-073307bc7775";
 const keys=[...groups,...screens].map(s=>s.key);
@@ -30,7 +30,9 @@ assert.equal(resolve(url("Edit Purchase Order",id),viewer),undefined);
 assert.equal(resolve("/projects/"+id+"/costing",{enabledModules,permissions:["Projects:view"],roles:[]}),undefined);
 assert.equal(resolve("/procurement/requisitions",{...admin,procurementReady:false}),undefined);
 assert.equal(resolve("/production",admin)?.page,"Overview");
-assert.equal(visible(admin,"BOM").length,0);
+assert.equal(visible(admin,"BOM")[0].children[0].key,"production-operations");
+assert.equal(visible({...admin,operationsReady:false},"BOM").length,0);
+assert.equal(visible(viewer,"BOM").length,0);
 const limited={...admin,enabledModules:["settings","masters","reports","dashboard","projects"]};
 assert.equal(resolve("/procurement/purchase-orders",limited),undefined);
 assert.equal(resolve("/projects/procurement",limited),undefined);
@@ -54,7 +56,7 @@ assert.equal(visible(admin,"purchase-order")[0].children[0].key,"po");
 assert.equal(visible(admin,"GRN")[0].children[0].key,"goods-receipts");
 assert.equal(visible(admin,"GST invoice").length,0);
 assert.equal(visible(admin,"...").length,0);
-assert.deepEqual(screens.filter(s=>s.report).map(s=>s.key),["purchase-reports","inventory-reports","project-reports","planning-reports"]);
+assert.deepEqual(screens.filter(s=>s.report).map(s=>s.key),["purchase-reports","inventory-reports","operations-report","project-reports","planning-reports"]);
 for(const g of groups)g.children.forEach((s,i)=>{
   assert.equal(s.parentKey,g.key);
   assert.equal(s.order,i+1);

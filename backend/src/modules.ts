@@ -13,8 +13,8 @@ const catalog:Definition[]=[
   {key:"production",name:"Production",description:"Production order dashboard and delay alerts",grant:"Production",kind:"optional",dependencies:["masters","inventory"]},
   {key:"sales",name:"Sales",description:"Sales orders and order documents",kind:"optional",dependencies:["masters"],grant:"Sales"},
   {key:"projects",name:"Project Management",description:"Proposals, planning, budgets, costing and reports",kind:"optional",dependencies:["masters"],grant:"Projects"},
-  {key:"quality",name:"Quality Management",description:"Inspection and quality controls",kind:"planned",dependencies:["masters"]},
-  {key:"maintenance",name:"Maintenance",description:"Equipment service and work orders",kind:"planned",dependencies:["masters"]},
+  {key:"quality",name:"Quality Management",description:"Inspection and quality controls",kind:"optional",grant:"Quality",dependencies:["masters"]},
+  {key:"maintenance",name:"Maintenance",description:"Equipment service and work orders",kind:"optional",grant:"Maintenance",dependencies:["masters"]},
   {key:"finance",name:"Finance and Expenses",description:"Operational expense dashboard. Project costs retain their existing controls.",grant:"Expenses",kind:"optional",dependencies:["masters"]},
   {key:"reports",name:"Reports and Analytics",description:"Reports inherit their source permissions",kind:"core",dependencies:[]},
   {key:"settings",name:"Settings and Administration",description:"Company administration and access controls",kind:"core",dependencies:[]}
@@ -64,6 +64,7 @@ export function applyPolicy(grants:Set<string>,states:Awaited<ReturnType<typeof 
   for(const p of grants){
     const prefix=p.split(":")[0];
     if((["Purchase","PurchaseReceipts","PurchaseReturns","SupplierInvoices","SupplierPayments"].includes(prefix)&&!enabled.includes("procurement"))||
+       (prefix==="Quality"&&!enabled.includes("quality"))||(prefix==="Maintenance"&&!enabled.includes("maintenance"))||
        (prefix==="Production"&&!enabled.includes("production"))||
        (prefix==="Sales"&&!enabled.includes("sales"))||
        (prefix.startsWith("Project")&&!enabled.includes("projects")))grants.delete(p);
@@ -120,6 +121,7 @@ export function moduleRoutes(db:PrismaClient){
     if(!item?.grant||!item.entitled||item.configured||!permissions.has(item.grant+":view"))
       return res.status(403).json({error:"Historical access unavailable."});
     // Archive identifiers only. Exclude project-linked expenses from company-wide history.
+    if(["quality","maintenance"].includes(item.key))return res.json(await db.$queryRaw`SELECT reference AS code,action AS status,created_at AS "createdAt" FROM operating_events WHERE company_id=${companyId}::uuid AND area=${item.key} ORDER BY created_at DESC LIMIT 100`);
     if(item.key==="production")return res.json(await db.$queryRaw`SELECT order_number AS code,status,created_at AS "createdAt"
       FROM production_orders WHERE company_id=${companyId}::uuid ORDER BY created_at DESC,id DESC LIMIT 100`);
     if(item.key==="inventory")return res.json(await db.$queryRaw`SELECT id AS code,transaction_type AS status,created_at AS "createdAt"

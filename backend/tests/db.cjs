@@ -5,7 +5,7 @@ const test = "smartbiz_docs_test_" + process.pid;
 function run(program, args = [], input, db = test) {
   return execFileSync(program, args, {
     input,
-    encoding: "utf8",
+    encoding: "utf8",maxBuffer:32*1024*1024,
     stdio: ["pipe", "pipe", "inherit"],
     env: {
       ...process.env,
@@ -39,6 +39,8 @@ else {
       sql(require("fs").readFileSync("prisma/migrations/0005_procurement/migration.sql","utf8"));
     if(!run("psql",["-XAt","-c","SELECT to_regclass('public.inventory_operations')"]).toString().trim())
       sql(require("fs").readFileSync("prisma/migrations/0006_inventory/migration.sql","utf8"));
+    if(!run("psql",["-XAt","-c","SELECT to_regclass('public.operating_events')"]).toString().trim())
+      sql(require("fs").readFileSync("prisma/migrations/0007_operations/migration.sql","utf8").replace(/^\uFEFF/,""));
     // A schema-only clone has no sequence kinds when Procurement is already deployed.
     sql("INSERT INTO document_types(code,title) VALUES ('PR','Purchase requisition'),('RFQ','Request for quotation'),('GRN','Goods receipt'),('PRT','Purchase return') ON CONFLICT DO NOTHING");
     migrate();
@@ -50,6 +52,20 @@ else {
         stdio: "inherit",
         env: { ...process.env, DATABASE_URL: url.href },
       });
+      // Round-trip only the disposable fixture database, never the configured database.
+      const restored = test + "_restored";
+      const backup = run("pg_dump", ["--no-owner","--no-acl"], undefined, test);
+      run("createdb", [restored], undefined, source);
+      try {
+        sql(backup, restored);
+        const fingerprint = "SELECT count(*),md5(string_agg(row_to_json(e)::text,',' ORDER BY id)) FROM operating_events e";
+        const expected=run("psql",["-XAt","-c",fingerprint]);
+        if(!Number(expected.split("|")[0])||expected!==run("psql",["-XAt","-c",fingerprint],undefined,restored))
+          throw Error("Restored operations differ from original fixtures");
+        console.log("Fixture backup and restore verification passed");
+      } finally {
+        run("dropdb", ["--force",restored], undefined, source);
+      }
     }
   } catch (e) {
     if (e.status) process.exitCode = e.status;

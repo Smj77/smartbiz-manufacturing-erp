@@ -1,0 +1,712 @@
+﻿import { sha256 } from "./security";
+import { amounts } from "./documents/data";
+import Handlebars from "handlebars";
+import { pdf } from "./documents/render";
+import { Prisma, PrismaClient } from "@prisma/client";
+import { Router } from "express";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { check, Problem } from "./projects/business";
+import { Auth, quantity, D } from "./projects/ledger";
+import { stock } from "./stockLedger";
+
+const areas = {
+  production: ["Production", "Plan", "Release", "Issue", "Finish", "Cancel"],
+  sales: [
+    "SalesFulfillment",
+    "Quote",
+    "Dispatch",
+    "Invoice",
+    "Collect",
+    "Return",
+  ],
+  quality: ["Quality", "Inspect", "Correct", "Verify"],
+  maintenance: [
+    "Maintenance",
+    "Register",
+    "Schedule",
+    "Breakdown",
+    "Spare",
+    "Service",
+  ],
+  finance: ["Journals", "Journal", "Expense"],
+};
+const areaKey = z.enum([
+  "production",
+  "sales",
+  "quality",
+  "maintenance",
+  "finance",
+]);
+type Area = z.infer<typeof areaKey>;
+const id = z.string().uuid(),
+  date = z.string().date(),
+  note = z.string().trim().min(1).max(500);
+const money = z
+  .string()
+  .regex(/^\d{1,12}(\.\d{1,2})?$/)
+  .refine((v) => new D(v).gt(0));
+const loss = quantity.or(z.literal("0"));
+const account = z.string().trim().min(1).max(80).toUpperCase();
+const base = z
+  .object({
+    request: id,
+    reference: z.string().trim().min(1).max(40).toUpperCase(),
+  })
+  .strict();
+const linked = base.extend({ parent: id });
+const accountClass = z.enum([
+  "Asset",
+  "Liability",
+  "Equity",
+  "Income",
+  "Expense",
+]);
+const command = z.discriminatedUnion("action", [
+  base.extend({
+    action: z.literal("Plan"),
+    product: id,
+    materials: z
+      .array(z.object({ item: id, quantity }))
+      .min(1)
+      .max(50),
+    quantity,
+    start: date,
+    end: date,
+    routing: note,
+  }),
+  linked.extend({ action: z.literal("Release") }),
+  linked.extend({ action: z.literal("Cancel") }),
+  linked.extend({ action: z.literal("Issue"), warehouse: id }),
+  linked.extend({
+    action: z.literal("Finish"),
+    warehouse: id,
+    rejects: loss,
+    waste: loss,
+  }),
+  base.extend({
+    action: z.literal("Quote"),
+    customer: note,
+    description: note,
+    amount: money,
+    validUntil: date,
+  }),
+  base.extend({ action: z.literal("Dispatch"), order: id, warehouse: id }),
+  linked.extend({ action: z.literal("Return"), description: note }),
+  linked.extend({ action: z.literal("Invoice") }),
+  linked.extend({ action: z.literal("Collect"), amount: money }),
+  base.extend({
+    action: z.literal("Inspect"),
+    stage: z.enum(["Incoming", "In process", "Final"]),
+    item: id,
+    batch: note,
+    result: z.enum(["Pass", "Fail"]),
+    description: note,
+  }),
+  linked.extend({ action: z.literal("Correct"), description: note }),
+  linked.extend({ action: z.literal("Verify"), description: note }),
+  base.extend({
+    action: z.literal("Register"),
+    equipment: note,
+    location: note,
+  }),
+  linked.extend({
+    action: z.literal("Schedule"),
+    due: date,
+    description: note,
+  }),
+  linked.extend({
+    action: z.literal("Spare"),
+    item: id,
+    warehouse: id,
+    quantity,
+  }),
+  linked.extend({ action: z.literal("Breakdown"), description: note }),
+  linked.extend({
+    action: z.literal("Service"),
+    description: note,
+    technician: note,
+  }),
+  base.extend({
+    action: z.literal("Journal"),
+    date,
+    debit: account,
+    debitClass: accountClass,
+    creditClass: accountClass,
+    credit: account,
+    amount: money,
+    description: note,
+  }),
+  base.extend({
+    action: z.literal("Expense"),
+    date,
+    category: account,
+    creditClass: accountClass,
+    credit: account,
+    amount: money,
+    description: note,
+  }),
+]);
+type Command = z.infer<typeof command>;
+type Tx = Prisma.TransactionClient;
+type EventRow = {
+  id: string;
+  action: string;
+  reference: string;
+  details: Record<string, string>;
+  actor: string;
+};
+export async function operationsReady(db: Tx) {
+  return (
+    await db.$queryRaw<
+      { ok: boolean }[]
+    >`SELECT to_regclass('public.operating_events') IS NOT NULL ok`
+  )[0].ok;
+}
+async function post(tx: Tx, a: Auth, area: Area, x: Command) {
+  const c = a.companyId;
+  // Serialize changes to each company's workflow, including duplicate submissions.
+  await tx.$queryRaw`SELECT 1 FROM companies WHERE id=${c}::uuid FOR UPDATE`;
+  const [existing] = await tx.$queryRaw<
+    { same: boolean }[]
+  >`SELECT (actor=${a.userId}::uuid AND area=${area} AND request_hash=${sha256(JSON.stringify(x))}) AS same FROM operating_events WHERE company_id=${c}::uuid AND id=${x.request}::uuid`;
+  if (existing) {
+    check(existing.same, "Request key already used.", 409);
+    return;
+  }
+  const extra: Record<string, string> = {};
+  const warehouse = async (w: string) => {
+    check(
+      a.enabledModules.includes("inventory") &&
+        a.permissions.has("Inventory:view") &&
+        a.permissions.has("Inventory:create"),
+      "Inventory access required.",
+      403,
+    );
+    check(
+      await tx.warehouse.findFirst({ where: { companyId: c, id: w } }),
+      "Select a company warehouse.",
+    );
+  };
+  const item = async (i: string) => {
+    const row = await tx.item.findFirst({
+      where: { companyId: c, id: i, isActive: true },
+    });
+    check(row, "Select an active company item.");
+    return row;
+  };
+  if (x.action === "Plan") {
+    check(x.end >= x.start, "End date must follow start.");
+    check(
+      new Set(x.materials.map((m) => m.item)).size === x.materials.length,
+      "Combine duplicate materials.",
+    );
+    extra.productName = (await item(x.product)).name;
+    const [bom] = await tx.$queryRaw<
+      { id: string }[]
+    >`INSERT INTO bom_headers(company_id,product_item_id,version_no,output_quantity)
+ SELECT ${c}::uuid,${x.product}::uuid,coalesce(max(version_no),0)+1,${x.quantity}::numeric FROM bom_headers WHERE company_id=${c}::uuid AND product_item_id=${x.product}::uuid RETURNING id`;
+    await tx.$executeRaw`INSERT INTO production_orders(id,company_id,order_number,bom_id,product_item_id,planned_quantity,planned_start,planned_end,created_by)
+ VALUES(${x.request}::uuid,${c}::uuid,${x.reference},${bom.id}::uuid,${x.product}::uuid,${x.quantity}::numeric,${x.start}::date,${x.end}::date,${a.userId}::uuid)`;
+    for (const m of x.materials) {
+      check(m.item !== x.product, "Output cannot be a component.");
+      await item(m.item);
+      await tx.$executeRaw`INSERT INTO bom_lines(bom_id,material_item_id,quantity) VALUES(${bom.id}::uuid,${m.item}::uuid,${m.quantity}::numeric)`;
+      await tx.$executeRaw`INSERT INTO production_materials(production_order_id,material_item_id,planned_quantity) VALUES(${x.request}::uuid,${m.item}::uuid,${m.quantity}::numeric)`;
+    }
+  }
+  if (x.action === "Inspect") extra.itemName = (await item(x.item)).name;
+  if (x.action === "Journal" || x.action === "Expense") {
+    extra.debit = x.action === "Journal" ? x.debit : x.category;
+    check(extra.debit !== x.credit, "Use different accounts.");
+    extra.debitClass = x.action === "Expense" ? "Expense" : x.debitClass;
+    for (const [name, kind] of [
+      [extra.debit, extra.debitClass],
+      [x.credit, x.creditClass],
+    ]) {
+      const mismatch = await tx.$queryRaw<
+        unknown[]
+      >`SELECT 1 FROM operating_events WHERE company_id=${c}::uuid AND area='finance' AND
+       ((details->>'debit'=${name} AND details->>'debitClass'<>${kind}) OR (details->>'credit'=${name} AND details->>'creditClass'<>${kind})) LIMIT 1`;
+      check(
+        !mismatch.length,
+        "Account classification conflicts with ledger history.",
+        409,
+      );
+    }
+    if (x.action === "Expense")
+      await tx.$executeRaw`INSERT INTO expenses(id,company_id,expense_date,category,description,amount,created_by)
+ VALUES(${x.request}::uuid,${c}::uuid,${x.date}::date,${x.category},${x.description},${x.amount}::numeric,${a.userId}::uuid)`;
+  }
+  if (x.action === "Dispatch" || x.action === "Quote") {
+    const co = await tx.company.findUniqueOrThrow({ where: { id: c } });
+    extra.company = co.name;
+    extra.address = co.address ?? "";
+    extra.currency = co.currencyCode;
+  }
+  if (x.action === "Dispatch") {
+    await warehouse(x.warehouse);
+    const order = await tx.salesOrder.findFirst({
+      where: { companyId: c, id: x.order, status: "ORDERED" },
+      include: {
+        lines: { include: { item: { include: { unit: true } } } },
+        customer: true,
+      },
+    });
+    check(order?.lines.length, "Select a confirmed sales order.");
+    const prior = await tx.$queryRaw<
+      unknown[]
+    >`SELECT 1 FROM operating_events WHERE company_id=${c}::uuid AND area='sales' AND action='Dispatch' AND details->>'order'=${order.id}`;
+    check(!prior.length, "Already dispatched.", 409);
+    extra.orderNumber = order.orderNumber;
+    extra.customer = order.customer.name;
+    extra.taxAmount = order.lines
+      .reduce(
+        (sum, l) => sum.add(amounts(l.quantity, l.rate, l.taxPercent).tax),
+        new D(0),
+      )
+      .toFixed(2);
+    extra.snapshot = JSON.stringify(
+      order.lines.map((l) => ({
+        name: l.item.itemCode + " - " + l.item.name,
+        unit: l.item.unit.code,
+        quantity: l.quantity.toString(),
+        rate: l.rate.toString(),
+        tax: l.taxPercent.toString(),
+        total: l.lineTotal.toFixed(2),
+      })),
+    );
+    extra.amount = order.lines
+      .reduce((total, l) => total.add(l.lineTotal), new D(0))
+      .toFixed(2);
+    for (const l of order.lines)
+      await stock(
+        tx,
+        a,
+        order.id,
+        l.itemId,
+        x.warehouse,
+        l.quantity.neg(),
+        (await item(l.itemId)).standardCost,
+        "SALES_DISPATCH",
+        randomUUID(),
+        true,
+        "SALES",
+      );
+  }
+  if ("parent" in x) {
+    const [p] = await tx.$queryRaw<
+      EventRow[]
+    >`SELECT * FROM operating_events WHERE company_id=${c}::uuid AND area=${area} AND id=${x.parent}::uuid`;
+    check(p, "Source record unavailable.", 404);
+    extra.source = p.reference;
+    const children = await tx.$queryRaw<
+      EventRow[]
+    >`SELECT * FROM operating_events WHERE company_id=${c}::uuid AND area=${area} AND details->>'parent'=${p.id}`;
+    const valid = (...actions: string[]) =>
+      check(actions.includes(p.action), "Invalid source.");
+    if (!["Schedule", "Breakdown", "Spare", "Collect"].includes(x.action))
+      check(
+        !children.some((r) => r.action === x.action),
+        "Already posted.",
+        409,
+      );
+    switch (x.action) {
+      case "Schedule":
+      case "Breakdown":
+        valid("Register");
+        break;
+      case "Spare": {
+        valid("Schedule", "Breakdown");
+        check(
+          !children.some((r) => r.action === "Service"),
+          "Service already closed.",
+          409,
+        );
+        await warehouse(x.warehouse);
+        const part = await item(x.item);
+        extra.itemName = part.name;
+        extra.cost = part.standardCost.mul(x.quantity).toString();
+        await stock(
+          tx,
+          a,
+          p.id,
+          part.id,
+          x.warehouse,
+          new D(x.quantity).neg(),
+          part.standardCost,
+          "MATERIAL_ISSUE",
+          randomUUID(),
+          true,
+          "MAINTENANCE",
+        );
+        break;
+      }
+      case "Service":
+        valid("Schedule", "Breakdown");
+        break;
+      case "Correct":
+        valid("Inspect");
+        check(
+          p.details.result === "Fail",
+          "Only failed inspections need correction.",
+        );
+        break;
+      case "Verify":
+        valid("Correct");
+        check(
+          p.actor !== a.userId,
+          "Another user must verify the correction.",
+          403,
+        );
+        break;
+      case "Invoice":
+      case "Return": {
+        valid("Dispatch");
+        check(!children.length, "Already invoiced or returned.", 409);
+        extra.amount = p.details.amount;
+        extra.customer = p.details.customer;
+        if (x.action === "Invoice")
+          for (const k of [
+            "taxAmount",
+            "snapshot",
+            "company",
+            "address",
+            "currency",
+            "orderNumber",
+          ])
+            extra[k] = p.details[k];
+        if (x.action === "Return") {
+          await warehouse(p.details.warehouse);
+          const lines = await tx.$queryRaw<
+            {
+              item_id: string;
+              quantity_delta: Prisma.Decimal;
+              unit_cost: Prisma.Decimal;
+            }[]
+          >`SELECT item_id,quantity_delta,unit_cost FROM inventory_transactions WHERE company_id=${c}::uuid AND reference_type='SALES' AND reference_id=${p.details.order}::uuid AND transaction_type='SALES_DISPATCH'`;
+          check(lines.length, "Dispatch movements missing.");
+          for (const l of lines)
+            await stock(
+              tx,
+              a,
+              p.details.order,
+              l.item_id,
+              p.details.warehouse,
+              l.quantity_delta.neg(),
+              l.unit_cost,
+              "SALES_RETURN",
+              randomUUID(),
+              true,
+              "SALES",
+            );
+        }
+        break;
+      }
+      case "Collect": {
+        valid("Invoice");
+        const balance = children
+          .reduce(
+            (sum, r) => sum.sub(r.details.amount),
+            new D(p.details.amount),
+          )
+          .sub(x.amount);
+        check(balance.gte(0), "Payment exceeds outstanding balance.", 409);
+        extra.balance = balance.toFixed(2);
+        break;
+      }
+      default: {
+        valid("Plan");
+        const [o] = await tx.$queryRaw<
+          { status: string }[]
+        >`SELECT status FROM production_orders WHERE company_id=${c}::uuid AND id=${p.id}::uuid FOR UPDATE`;
+        const settings = Object.fromEntries(
+          (
+            await tx.applicationSetting.findMany({
+              where: { companyId: c, category: "production" },
+            })
+          ).map((s) => [s.key, s.value]),
+        );
+        const backflush = settings.issuePolicy === "backflush";
+        if (x.action === "Release" && settings.approvalRequired)
+          check(
+            a.permissions.has("Production:approve") && p.actor !== a.userId,
+            "Independent production approval required.",
+            403,
+          );
+        const required =
+          x.action === "Release"
+            ? ["DRAFT"]
+            : x.action === "Cancel"
+              ? ["DRAFT", "RELEASED"]
+              : x.action === "Issue"
+                ? backflush
+                  ? []
+                  : ["RELEASED"]
+                : ["IN_PROGRESS", ...(backflush ? ["RELEASED"] : [])];
+        check(
+          o && required.includes(o.status),
+          "Check order status and material issue policy.",
+          409,
+        );
+        if (x.action === "Issue" || x.action === "Finish") {
+          await warehouse(x.warehouse);
+          let cost = new D(
+            children.find((r) => r.action === "Issue")?.details.cost ?? 0,
+          );
+          if (o.status === "RELEASED") {
+            const rows = await tx.$queryRaw<
+              { material_item_id: string; planned_quantity: Prisma.Decimal }[]
+            >`SELECT * FROM production_materials WHERE production_order_id=${p.id}::uuid ORDER BY material_item_id`;
+            check(rows.length, "Materials missing.");
+            for (const m of rows) {
+              const i = await item(m.material_item_id);
+              cost = cost.add(i.standardCost.mul(m.planned_quantity));
+              await stock(
+                tx,
+                a,
+                p.id,
+                i.id,
+                x.warehouse,
+                m.planned_quantity.neg(),
+                i.standardCost,
+                "PRODUCTION_ISSUE",
+                randomUUID(),
+                true,
+                "PRODUCTION",
+              );
+            }
+            await tx.$executeRaw`UPDATE production_materials SET issued_quantity=planned_quantity WHERE production_order_id=${p.id}::uuid`;
+          }
+          extra.cost = cost.toString();
+          if (x.action === "Finish") {
+            const good = new D(p.details.quantity).sub(x.rejects).sub(x.waste);
+            check(good.gte(0), "Loss exceeds planned output.");
+            extra.good = good.toString();
+            if (good.gt(0))
+              await stock(
+                tx,
+                a,
+                p.id,
+                (await item(p.details.product)).id,
+                x.warehouse,
+                good,
+                cost.div(good).toDecimalPlaces(4),
+                "PRODUCTION_OUTPUT",
+                randomUUID(),
+                true,
+                "PRODUCTION",
+              );
+            await tx.$executeRaw`UPDATE production_materials SET consumed_quantity=issued_quantity WHERE production_order_id=${p.id}::uuid`;
+            await tx.$executeRaw`INSERT INTO production_outputs(production_order_id,good_quantity,rejected_quantity,wastage_quantity) VALUES(${p.id}::uuid,${good},${x.rejects}::numeric,${x.waste}::numeric)`;
+          }
+        }
+        const status = {
+          Release: "RELEASED",
+          Issue: "IN_PROGRESS",
+          Finish: "COMPLETED",
+          Cancel: "CANCELLED",
+        }[x.action];
+        await tx.$executeRaw`UPDATE production_orders SET status=${status} WHERE id=${p.id}::uuid AND company_id=${c}::uuid`;
+      }
+    }
+  }
+  await tx.$executeRaw`INSERT INTO operating_events(id,request_hash,company_id,area,action,reference,details,actor) VALUES(${x.request}::uuid,${sha256(JSON.stringify(x))},${c}::uuid,${area},${x.action},${x.reference},${JSON.stringify({ ...x, ...extra })}::jsonb,${a.userId}::uuid)`;
+}
+
+export function operations(db: PrismaClient) {
+  const router = Router();
+  router.get("/sales/:id/pdf", async (req, res) => {
+    const a = req.smartbizAuth!;
+    if (
+      !a.enabledModules.includes("sales") ||
+      ![
+        "Sales:view",
+        "SalesFulfillment:view",
+        "SalesFulfillment:export",
+        "Documents:download",
+      ].every((g) => a.permissions.has(g))
+    )
+      return res.status(403).json({ error: "Document access denied." });
+    if (!id.safeParse(req.params.id).success) return res.sendStatus(400);
+    try {
+      const [e] = await db.$queryRaw<
+        (EventRow & { created_at: Date })[]
+      >`SELECT * FROM operating_events WHERE company_id=${a.companyId}::uuid AND area='sales' AND id=${req.params.id}::uuid AND action IN ('Quote','Dispatch','Invoice')`;
+      if (!e) return res.sendStatus(404);
+      const d = e.details;
+      const title =
+        e.action === "Quote"
+          ? "Quotation"
+          : e.action === "Dispatch"
+            ? "Delivery challan"
+            : "Invoice summary";
+      const html =
+        Handlebars.compile(`<!doctype html><meta charset="utf-8"><style>
+ @page{size:A4;margin:18mm 14mm 22mm}body{font:14px Arial;color:#152b43}h1{color:#12576b}table{border-collapse:collapse;width:100%;margin:24px 0}td,th{padding:10px;text-align:right;border-bottom:1px solid #cad8e3}td:first-child,th:first-child{text-align:left}th{background:#e4f0f5}tr{break-inside:avoid}p,td{overflow-wrap:anywhere}</style>
+ <h2>{{company}}</h2><p>{{address}}</p><h1>{{title}} &middot; {{reference}}</h1>
+ <p>{{date}} &nbsp; {{#if orderNumber}}Sales order {{orderNumber}}{{/if}}</p><h3>{{customer}}</h3>
+ {{#if validUntil}}<p>Valid through {{validUntil}}</p><p>{{description}}</p>{{/if}}
+ {{#if lines}}<table><thead><tr><th>Item</th><th>Quantity</th>{{#unless delivery}}<th>Rate</th><th>Tax %</th><th>Total</th>{{/unless}}</tr></thead>
+ <tbody>{{#each lines}}<tr><td>{{name}}</td><td>{{quantity}} {{unit}}</td>{{#unless ../delivery}}<td>{{rate}}</td><td>{{tax}}</td><td>{{total}}</td>{{/unless}}</tr>{{/each}}</tbody></table>{{/if}}
+ {{#if delivery}}<p>Received by ______________________ &nbsp; Date ____________</p>{{else}}<h3>Total {{amount}} {{currency}}</h3>{{/if}}
+ {{#if invoice}}<p>Internal billing summary. Not a statutory tax invoice.</p>{{/if}}`)(
+          {
+            ...d,
+            title,
+            date: e.created_at.toISOString().slice(0, 10),
+            delivery: e.action === "Dispatch",
+            invoice: e.action === "Invoice",
+            lines: d.snapshot ? JSON.parse(d.snapshot) : [],
+          },
+        );
+      const file = await pdf(html, {
+        s: { footer: title + " - " + e.reference },
+      });
+      await db.auditLog.create({
+        data: {
+          companyId: a.companyId,
+          actorUserId: a.userId,
+          action: "operations.download",
+          entityType: "SalesFulfillment",
+          entityId: e.id,
+        },
+      });
+      res.attachment(e.action + "-" + e.id + ".pdf").send(file);
+    } catch {
+      res.status(503).json({ error: "Unable to render document." });
+    }
+  });
+  router.get("/summary", async (req, res) => {
+    const a = req.smartbizAuth!;
+    const allowed = areaKey.options.filter(
+      (area) =>
+        a.enabledModules.includes(area) &&
+        a.permissions.has(areas[area][0] + ":view") &&
+        (area !== "sales" || a.permissions.has("Sales:view")),
+    );
+    if (!allowed.length)
+      return res.status(403).json({ error: "No authorized sources." });
+    try {
+      const rows = await db.$queryRaw`WITH source AS NOT MATERIALIZED (
+        SELECT * FROM operating_events WHERE company_id=${a.companyId}::uuid AND area IN (${Prisma.join(allowed)})
+      ), linked AS (
+        SELECT s.*,coalesce(pay.total,0) paid
+        FROM source s LEFT JOIN (SELECT details->>'parent' AS invoice,sum((details->>'amount')::numeric) AS total FROM source WHERE action='Collect' GROUP BY details->>'parent') pay ON pay.invoice=s.id::text
+      )
+      SELECT area,action,count(*)::int AS count,
+        count(*) FILTER(WHERE CASE
+          WHEN action='Plan' THEN NOT EXISTS(SELECT FROM source r WHERE r.details->>'parent'=s.id::text AND r.action IN ('Finish','Cancel'))
+          WHEN action='Dispatch' THEN NOT EXISTS(SELECT FROM source r WHERE r.details->>'parent'=s.id::text AND r.action IN ('Return','Invoice'))
+          WHEN action='Invoice' THEN (details->>'amount')::numeric>paid
+          WHEN action='Inspect' THEN details->>'result'='Fail' AND NOT EXISTS(SELECT FROM source r JOIN source v ON v.details->>'parent'=r.id::text AND v.action='Verify' WHERE r.details->>'parent'=s.id::text AND r.action='Correct')
+          WHEN action IN ('Schedule','Breakdown') THEN NOT EXISTS(SELECT FROM source r WHERE r.details->>'parent'=s.id::text AND r.action='Service')
+        END)::int AS open,
+        sum((details->>'amount')::numeric)::text AS amount,
+        CASE WHEN action='Invoice' THEN sum((details->>'amount')::numeric-paid)::text END AS outstanding
+      FROM linked s GROUP BY area,action ORDER BY area,action`;
+      const company = await db.company.findUniqueOrThrow({
+        where: { id: a.companyId },
+      });
+      res.json({ rows, currency: company.currencyCode });
+    } catch {
+      res.status(503).json({ error: "Operations summary unavailable." });
+    }
+  });
+  router.all("/:area", async (req, res) => {
+    try {
+      const a = req.smartbizAuth!,
+        companyId = a.companyId;
+      const area = areaKey.parse(req.params.area);
+      const [grant, ...actions] = areas[area];
+      check(
+        (area !== "sales" || a.permissions.has("Sales:view")) &&
+          a.enabledModules.includes(area) &&
+          a.permissions.has(grant + ":view"),
+        "Access denied.",
+        403,
+      );
+      check(await operationsReady(db), "Install migration 0007 first.", 503);
+      const canPost = a.permissions.has(grant + ":create");
+      if (req.method === "GET") {
+        const events =
+          await db.$queryRaw`SELECT e.id,e.action,e.reference,e.details,e.created_at AS date,u.full_name AS actor FROM operating_events e JOIN users u ON u.id=e.actor WHERE e.company_id=${companyId}::uuid AND area=${area} ORDER BY e.created_at DESC,e.id`;
+        const items = ["production", "quality", "maintenance"].includes(area)
+          ? await db.item.findMany({
+              where: { companyId, isActive: true },
+              select: { id: true, name: true, itemCode: true },
+              orderBy: { name: "asc" },
+            })
+          : [];
+        const warehouses =
+          ["production", "sales", "maintenance"].includes(area) &&
+          a.permissions.has("Inventory:view") &&
+          a.enabledModules.includes("inventory")
+            ? await db.warehouse.findMany({
+                where: { companyId },
+                select: { id: true, name: true },
+              })
+            : [];
+        const orders =
+          area === "sales"
+            ? await db.salesOrder.findMany({
+                where: { companyId, status: "ORDERED" },
+                select: {
+                  id: true,
+                  orderNumber: true,
+                  customer: { select: { name: true } },
+                },
+              })
+            : [];
+        const receivables =
+          area === "sales"
+            ? await db.$queryRaw`SELECT i.reference,i.details->>'customer' customer,i.details->>'taxAmount' tax,
+         i.details->>'amount' amount, ((i.details->>'amount')::numeric-coalesce(sum((p.details->>'amount')::numeric),0))::text balance
+         FROM operating_events i LEFT JOIN operating_events p ON p.company_id=i.company_id AND p.area='sales' AND p.action='Collect' AND p.details->>'parent'=i.id::text
+         WHERE i.company_id=${companyId}::uuid AND i.area='sales' AND i.action='Invoice' GROUP BY i.id ORDER BY i.created_at DESC`
+            : [];
+        const balances =
+          area === "finance"
+            ? await db.$queryRaw`WITH entries AS (SELECT details d FROM operating_events WHERE company_id=${companyId}::uuid AND area='finance')
+ SELECT account,kind,sum(amount)::text AS balance FROM (SELECT d->>'debit' account,d->>'debitClass' kind,(d->>'amount')::numeric amount FROM entries UNION ALL SELECT d->>'credit',d->>'creditClass',-(d->>'amount')::numeric FROM entries) lines GROUP BY account,kind ORDER BY account`
+            : [];
+        const company = await db.company.findUniqueOrThrow({
+          where: { id: companyId },
+        });
+        return res.json({
+          events,
+          items,
+          warehouses,
+          orders,
+          canDownload: a.permissions.has("Documents:download"),
+          canExport: a.permissions.has(grant + ":export"),
+          actions: canPost ? actions : [],
+          balances,
+          receivables,
+          currency: company.currencyCode,
+        });
+      }
+      check(req.method === "POST" && canPost, "Posting denied.", 403);
+      const x = command.parse(req.body);
+      check(actions.includes(x.action), "Invalid action.");
+      await db.$transaction((tx) => post(tx, a, area, x), { timeout: 15000 });
+      res.json({ id: x.request });
+    } catch (e) {
+      if (e instanceof Problem)
+        return res.status(e.status).json({ error: e.message });
+      if (e instanceof z.ZodError)
+        return res.status(400).json({
+          error:
+            "Check " + e.issues[0].path.join(".") + " — " + e.issues[0].message,
+        });
+      if (
+        e instanceof Prisma.PrismaClientKnownRequestError &&
+        e.meta?.code === "23505"
+      )
+        return res.status(409).json({ error: "Reference already used." });
+      console.error(e);
+      res.status(500).json({ error: "Unable to process operation." });
+    }
+  });
+  return router;
+}

@@ -1,3 +1,6 @@
+import {randomUUID} from "node:crypto";
+import {inventoryReady,stock} from "./stockLedger";
+import {inventory} from "./inventory";
 import {procurement,procurementReady} from "./procurement";
 import {masters,presets,setDefault,workforceReady} from "./masters";
 import {overview} from "./overview";
@@ -132,7 +135,7 @@ app.get("/api/auth/me", requireAuth, async (req, res) => {
   const auth = req.smartbizAuth!;
   const user = await prisma.user.findFirst({ where: { id: auth.userId, companyId: auth.companyId }, include: { company: { select: { name: true } } } });
   if (!user) return res.status(401).json({ error: "Session is no longer valid." });
-  res.json({ user: { id: user.id, fullName: user.fullName, username: user.username, email: user.email, companyName: user.company.name }, roles: auth.roleNames.sort(), permissions: [...auth.permissions].sort(), procurementReady:auth.enabledModules.includes("procurement")&&await procurementReady(prisma),moduleAdmin:auth.moduleAdmin,workforce:auth.moduleAdmin&&await workforceReady(prisma),enabledModules:auth.enabledModules,navigation:await preferences(prisma,auth.companyId,auth.userId) });
+  res.json({ user: { id: user.id, fullName: user.fullName, username: user.username, email: user.email, companyName: user.company.name }, roles: auth.roleNames.sort(), permissions: [...auth.permissions].sort(), inventoryReady:auth.enabledModules.includes("inventory")&&await inventoryReady(prisma),procurementReady:auth.enabledModules.includes("procurement")&&await procurementReady(prisma),moduleAdmin:auth.moduleAdmin,workforce:auth.moduleAdmin&&await workforceReady(prisma),enabledModules:auth.enabledModules,navigation:await preferences(prisma,auth.companyId,auth.userId) });
   } catch {res.status(503).json({error:"Session profile unavailable."})}
 });
 
@@ -148,6 +151,7 @@ const requireModule=(key:string):express.RequestHandler=>(req,res,next)=>{
   if(!req.smartbizAuth?.enabledModules.includes(key))return res.status(403).json({error:"Module unavailable."});
   next();
 };
+app.use("/api/inventory",requireModule("inventory"),inventory(prisma));
 app.use("/api/purchases",requireModule("procurement"));
 app.use("/api/sales",requireModule("sales"));
 app.use("/api/projects",requireModule("projects"),projects(prisma));
@@ -457,16 +461,8 @@ app.post("/api/items", requirePermission("Masters", "create"), async (req, res) 
         `;
         if (!warehouses[0]) throw new Error("A warehouse is required to record opening stock.");
         const warehouseId = warehouses[0].id;
-        await tx.$executeRaw`
-          INSERT INTO inventory_transactions (company_id, item_id, warehouse_id, transaction_type, quantity_delta, reference_type)
-          VALUES (${company.id}::uuid, ${created.id}::uuid, ${warehouseId}::uuid, 'STOCK_ADJUSTMENT', ${parsed.data.stock}, 'OPENING_BALANCE')
-        `;
-        await tx.$executeRaw`
-          INSERT INTO stock_balances (company_id, item_id, warehouse_id, quantity)
-          VALUES (${company.id}::uuid, ${created.id}::uuid, ${warehouseId}::uuid, ${parsed.data.stock})
-          ON CONFLICT (company_id, item_id, warehouse_id)
-          DO UPDATE SET quantity = stock_balances.quantity + EXCLUDED.quantity, updated_at = now()
-        `;
+        await stock(tx,req.smartbizAuth!,null,created.id,warehouseId,new Prisma.Decimal(parsed.data.stock),created.standardCost,
+          "STOCK_ADJUSTMENT",randomUUID(),false,"OPENING_BALANCE");
       }
       return created;
     });

@@ -26,7 +26,7 @@ export function Overview({moduleKey,session}:{moduleKey:string;session:Access}){
   const order=po?"Purchase Order":"Sales Order";
   const actions:Record<string,string[]>={
     procurement:["po","requisitions","goods-receipts","purchase-reports","project-purchases"],sales:["so","customers"],
-    inventory:["items","po","project-purchases"],production:["inventory-overview","items"],
+    inventory:["stock-overview","ledger","receipts","issues","inventory-reports","items"],production:["inventory-overview","items"],
     finance:["costing","project-reports","planning-reports"]
   };
   const allowed=visible(session).flatMap(g=>g.children);

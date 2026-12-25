@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {groups, screens, forms, projectPath, resolve, visible, url} from "../../frontend/src/navigation/registry";
 
 const permissions=[...new Set([...screens.flatMap(s=>[...s.permissions,...(s.any||[])]),...Object.values(forms).map(f=>f[2])])];
-const admin={moduleAdmin:true,workforce:true,procurementReady:true,permissions,roles:["Company Admin"]};
+const admin={inventoryReady:true,moduleAdmin:true,workforce:true,procurementReady:true,permissions,roles:["Company Admin"]};
 const viewer={permissions:["Purchase:view"],roles:[]};
 const id="f0413d67-26f2-4eb5-ba20-073307bc7775";
 const keys=[...groups,...screens].map(s=>s.key);
@@ -39,6 +39,10 @@ assert.equal(resolve("/reports/projects",{...admin,enabledModules:["reports","se
 assert.equal(visible(limited,"grn").length,0);
 assert.equal(resolve("/masters/employees",{...admin,workforce:false}),undefined);
 assert.equal(resolve("/masters/resources",{...admin,moduleAdmin:false}),undefined);
+assert.equal(resolve("/inventory/ledger",{...admin,inventoryReady:false}),undefined);
+assert.equal(resolve("/inventory/ledger",limited),undefined);
+assert.equal(resolve("/inventory/ledger",admin)?.screen.label,"Stock Ledger");
+assert.equal(visible(viewer,"Stock Transfers").length,0);
 const purchase=groups.find(g=>g.key==="procurement")!;
 purchase.status="disabled";
 assert.equal(resolve("/purchases",admin),undefined);

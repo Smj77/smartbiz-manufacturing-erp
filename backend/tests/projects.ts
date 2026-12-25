@@ -438,7 +438,9 @@ async function run() {
   const report = await owner.request(cpath + "?report=Commitments&format=xlsx");
   await book.xlsx.load(await report.arrayBuffer());
   assert.equal(book.worksheets[0].lastRow?.getCell(8).value, 110);
-  await db.$executeRaw`UPDATE stock_balances SET quantity=quantity+2 WHERE item_id=${item.id}::uuid AND company_id=${a.id}::uuid`;
+  const opening=await fetch(url+"/api/inventory",{method:"POST",headers:{cookie:"smartbiz_session="+owner.token,"Content-Type":"application/json"},
+    body:JSON.stringify({key:randomUUID(),action:"receipt",item:item.id,warehouse:warehouse.id,quantity:"2",cost:"5",reason:"Additional stock"})});
+  assert.equal(opening.status,200,await opening.text());
   await cost("Stock issue", free);
   const issued = (await totals(15, 110))[0];
   await cost("Material return", { parentId: issued.id, quantity: "1" });

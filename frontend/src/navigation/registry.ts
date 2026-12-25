@@ -1,5 +1,5 @@
 import {matchPath} from "react-router-dom";
-export type Access = {permissions:string[]; roles:string[]; enabledModules?:string[]; moduleAdmin?:boolean; workforce?:boolean; procurementReady?:boolean; navigation?:{compact:boolean;multi:boolean}};
+export type Access = {permissions:string[]; roles:string[]; enabledModules?:string[]; moduleAdmin?:boolean; workforce?:boolean; inventoryReady?:boolean; procurementReady?:boolean; navigation?:{compact:boolean;multi:boolean}};
 export type Screen = {
   key:string; label:string; path:string; page:string; permissions:string[];
   status?:"available"|"development"|"planned"|"disabled"; entitlement?:string; description?:string; keywords?:string; aliases?:string[]; any?:string[]; admin?:boolean;
@@ -20,6 +20,8 @@ function directory(key:string,label:string,description:string,keywords="",staff=
   return screen(key,label,"/masters/"+key,"Directory",staff?["Masters:view","Settings:view"]:["Masters:view"],{description,keywords,admin:staff});
 }
 const buying=(key:string,label:string,keywords:string,extra:string[]=[])=>screen(key,label,"/procurement/"+key,"Buying",["Purchase:view",...extra],{keywords,description:"Manage supplier sourcing, material receipts and settlements."});
+const inventory=(key:string,label:string,keywords:string,description:string)=>
+  screen(key,label,"/inventory/"+key,"Inventory",["Inventory:view"],{keywords,description});
 const overview=(key:string,label:string,permission:string,description:string,path="/"+key)=>
   screen(key+"-overview",label,path,"Overview",[permission+":view"],{description,entitlement:key});
 export const groups=[
@@ -52,7 +54,22 @@ export const groups=[
     buying("purchase-reports","Purchase Reports","procurement report"),
     screen("po","Purchase Orders","/procurement/purchase-orders","Purchases",["Purchase:view"],{keywords:"po purchases",aliases:["/purchases"]})
   ],["masters"]),
-  group("inventory","Inventory","Stock control",[overview("inventory","Inventory Dashboard","Inventory","Stock availability and recent ledger movements.")],["masters"]),
+  group("inventory","Inventory","Stock control",[
+    overview("inventory","Inventory Dashboard","Inventory","Stock availability and recent ledger movements."),
+    inventory("stock-overview","Stock Overview","on hand available balances","Warehouse balances, allocations and available quantities."),
+    inventory("ledger","Stock Ledger","movements transactions","All posted inventory movements, including purchases and projects."),
+    inventory("receipts","Material Receipts","inward","Receive non-PO stock. Use Procurement for purchase receipts."),
+    inventory("issues","Material Issues","outward consumption","Issue available material or consume a reservation."),
+    inventory("transfers","Stock Transfers","inter warehouse","Move material between warehouses in a single transaction."),
+    inventory("adjustments","Stock Adjustments","correction","Submit quantity corrections for independent review."),
+    inventory("counts","Physical Stock Counting","stocktake cycle count","Record the physical quantity and review discrepancies."),
+    inventory("lots","Lot and Batch Tracking","expiry lot batch","Inspect batches by location and expiry date."),
+    inventory("serials","Serial Number Tracking","trace serial number","Trace serialized units through receipts, transfers and issues."),
+    inventory("reservations","Material Reservations","held allocated","Reserve material, release holds or issue reserved stock."),
+    inventory("reorder","Reorder Planning","shortage replenishment","Compare usable stock across warehouses with item minimums."),
+    inventory("valuation","Inventory Valuation","standard cost","Value stock at current standard cost in company currency."),
+    inventory("inventory-reports","Inventory Reports","export excel report","Review stock, valuation and movement history.")
+  ],["masters"]),
   group("production","Production","Manufacturing orders",[overview("production","Production Dashboard","Production","Production status and overdue work.")],["masters","inventory"]),
   group("sales","Sales","Customer orders",[
     overview("sales","Sales Dashboard","Sales","Customer orders and confirmed order value.","/sales/dashboard"),
@@ -100,7 +117,9 @@ export function visible(access:Access, query=""){
   return groups.filter(g=>g.status==="available"&&enabled(g.key)).map(g=>({...g,children:g.children.filter(s=>
     (!["employees","resources"].includes(s.key)||access.workforce===true)&&
     (!["modules","employees","resources"].includes(s.key)||access.moduleAdmin===true)&&
+    (s.page!=="Inventory"||access.inventoryReady===true)&&
     (s.key!=="catalog"||(
+      (enabled("inventory")&&access.inventoryReady&&has("Inventory:view"))||
       (enabled("procurement")&&access.procurementReady&&has("Purchase:view"))||
       (enabled("projects")&&has("Projects:view")&&has("Projects:generate")&&(has("Projects:finance")||has("Projects:export")))
     ))&&

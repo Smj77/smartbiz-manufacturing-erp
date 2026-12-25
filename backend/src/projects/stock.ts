@@ -1,3 +1,4 @@
+import {stock} from "../stockLedger";
 ﻿import { randomUUID } from "node:crypto";
 import { Prisma, Project, ProjectCost } from "@prisma/client";
 import { z } from "zod";
@@ -26,42 +27,6 @@ const movement = z.object({
   description: z.string().trim().min(1).max(500),
   replacement: z.boolean().default(false),
 });
-export async function stock(
-  tx: Tx,
-  a: Auth,
-  projectId: string,
-  item: string,
-  warehouse: string,
-  delta: Prisma.Decimal,
-  cost: Prisma.Decimal,
-  kind: string,
-  source: string,
-  unreserved = false,
-  referenceType:"PROJECT"|"GRN"="PROJECT",
-) {
-  const c = a.companyId;
-  const [locked] = await tx.$queryRaw<
-    { quantity: Prisma.Decimal }[]
-  >`SELECT quantity FROM stock_balances WHERE company_id=${c}::uuid AND item_id=${item}::uuid AND warehouse_id=${warehouse}::uuid FOR UPDATE`;
-  if (delta.lt(0)) {
-    const protectedQty = unreserved
-      ? (
-          await tx.projectCost.aggregate({
-            where: { companyId: c, itemId: item, warehouseId: warehouse },
-            _sum: { reserved: true },
-          })
-        )._sum.reserved
-      : null;
-    check(
-      locked && locked.quantity.add(delta).gte(protectedQty ?? 0),
-      "Insufficient available warehouse stock.",
-      409,
-    );
-  }
-  await tx.$executeRaw`INSERT INTO stock_balances(company_id,item_id,warehouse_id,quantity) VALUES(${c}::uuid,${item}::uuid,${warehouse}::uuid,${delta}) ON CONFLICT(company_id,item_id,warehouse_id) DO UPDATE SET quantity=stock_balances.quantity+EXCLUDED.quantity,updated_at=now()`;
-  await tx.$executeRaw`INSERT INTO inventory_transactions(id,company_id,item_id,warehouse_id,quantity_delta,unit_cost,transaction_type,reference_type,reference_id,created_by)
- VALUES(${source}::uuid,${c}::uuid,${item}::uuid,${warehouse}::uuid,${delta},${cost},${kind},${referenceType},${projectId}::uuid,${a.userId}::uuid)`;
-}
 export async function move(tx: Tx, a: Auth, p: Project, input: unknown) {
   const v = movement.parse(input),
     q = new D(v.quantity),

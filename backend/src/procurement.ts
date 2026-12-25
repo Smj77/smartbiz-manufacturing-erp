@@ -1,3 +1,4 @@
+import {stock,tracking,receiptTrace} from "./stockLedger";
 import Excel from "exceljs";
 import {Prisma,PrismaClient} from "@prisma/client";
 import {Router} from "express";
@@ -5,7 +6,7 @@ import {randomUUID} from "node:crypto";
 import {z} from "zod";
 import {check,Problem} from "./projects/business";
 import {Auth,quantity} from "./projects/ledger";
-import {createReceipt,stock,syncOrder} from "./projects/stock";
+import {createReceipt,syncOrder} from "./projects/stock";
 import {allocateNumber} from "./documents/config";
 import {amounts} from "./documents/data";
 import {sha256} from "./security";
@@ -22,7 +23,7 @@ const command=z.discriminatedUnion("action",[
   z.object({action:z.literal("rfq"),id:uuid,suppliers:z.array(uuid).min(1).max(50)}),
   z.object({action:z.literal("quote"),id:uuid,reference:ref,rate:z.string().regex(/^\d{1,10}(\.\d{1,4})?$/).refine(v=>new D(v).gt(0)),tax:z.string().regex(/^\d{1,3}(\.\d{1,3})?$/).refine(v=>+v<=100),date}),
   z.object({action:z.literal("award"),id:uuid}),
-  z.object({action:z.literal("receive"),id:uuid,warehouse:uuid,quantity}),
+  z.object({action:z.literal("receive"),id:uuid,warehouse:uuid,quantity,tracking:tracking.optional()}),
   z.object({action:z.literal("return"),id:uuid,quantity,reason:remark}),
   z.object({action:z.literal("invoice"),id:uuid,reference:ref,amount:cash,date}),
   z.object({action:z.literal("pay"),id:uuid,reference:ref,amount:cash})
@@ -179,8 +180,9 @@ async function execute(tx:Tx,a:Auth,v:z.infer<typeof command>,createPO:Order){
     check(l.currency===company.currencyCode,"Only company-currency warehouse receipts are supported.");
     check(await tx.warehouse.findFirst({where:{companyId:c,id:v.warehouse}})&&(!l.warehouse||v.warehouse===l.warehouse),"Check receiving warehouse.");
     const qty=new D(v.quantity),cost=l.rate.mul(new D(100).minus(l.discount)).div(100).toDecimalPlaces(4);
+    if(v.tracking)check(a.enabledModules.includes("inventory"),"Inventory tracking is unavailable.",403);
     const grn=await createReceipt(tx,a,id,l.po,l.id,l.item,v.warehouse,qty);
-    await stock(tx,a,id,l.item,v.warehouse,qty,cost,"PURCHASE_RECEIPT",id,false,"GRN");
+    await stock(tx,a,id,l.item,v.warehouse,qty,cost,"PURCHASE_RECEIPT",id,false,"GRN",v.tracking);
     await syncOrder(tx,c,l.po);
     return {id:grn.lineId,number:grn.n};
   }
@@ -190,7 +192,7 @@ async function execute(tx:Tx,a:Auth,v:z.infer<typeof command>,createPO:Order){
   if(v.action==="return"){
     check(r.net.gte(v.quantity),"Return exceeds receipt balance.",409);
     const n=await number("PRT"),qty=new D(v.quantity);
-    await stock(tx,a,r.receipt,r.item,r.warehouse,qty.neg(),r.cost,"PURCHASE_RETURN",id,true,"GRN");
+    await stock(tx,a,r.receipt,r.item,r.warehouse,qty.neg(),r.cost,"PURCHASE_RETURN",id,true,"GRN",await receiptTrace(tx,c,r.receipt));
     await tx.$executeRaw`INSERT INTO purchase_returns(id,company_id,number,receipt_line,quantity,reason,actor)
       VALUES(${id}::uuid,${c}::uuid,${n},${r.line}::uuid,${qty},${v.reason},${u}::uuid)`;
     await syncOrder(tx,c,r.po);

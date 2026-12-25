@@ -37,6 +37,10 @@ else {
       sql(require("fs").readFileSync("prisma/migrations/0004_workforce/migration.sql","utf8"));
     if(!run("psql",["-XAt","-c","SELECT to_regclass('public.procurement_actions')"]).toString().trim())
       sql(require("fs").readFileSync("prisma/migrations/0005_procurement/migration.sql","utf8"));
+    if(!run("psql",["-XAt","-c","SELECT to_regclass('public.inventory_operations')"]).toString().trim())
+      sql(require("fs").readFileSync("prisma/migrations/0006_inventory/migration.sql","utf8"));
+    // A schema-only clone has no sequence kinds when Procurement is already deployed.
+    sql("INSERT INTO document_types(code,title) VALUES ('PR','Purchase requisition'),('RFQ','Request for quotation'),('GRN','Goods receipt'),('PRT','Purchase return') ON CONFLICT DO NOTHING");
     migrate();
     migrate();
     console.log("Schema migration and repeat application passed");

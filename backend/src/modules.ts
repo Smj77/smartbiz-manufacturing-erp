@@ -7,7 +7,7 @@ const catalog:Definition[]=[
   {key:"dashboard",name:"Dashboard",description:"Authorized business activity",kind:"core",dependencies:[]},
   {key:"masters",name:"Master Data",description:"Items, suppliers and customers",kind:"core",dependencies:[]},
   {key:"procurement",name:"Procurement",description:"Purchase orders, allocations and order documents",kind:"optional",dependencies:["masters"],grant:"Purchase"},
-  {key:"inventory",name:"Inventory",description:"Read-only stock dashboard. Shared ledger services remain active.",kind:"optional",dependencies:["masters"]},
+  {key:"inventory",name:"Inventory",description:"Stock operations, tracking, reservations and reporting. Shared ledger controls stay active.",kind:"optional",dependencies:["masters"]},
   {key:"production",name:"Production",description:"Production order dashboard and delay alerts",kind:"optional",dependencies:["masters","inventory"]},
   {key:"sales",name:"Sales",description:"Sales orders and order documents",kind:"optional",dependencies:["masters"],grant:"Sales"},
   {key:"projects",name:"Project Management",description:"Proposals, planning, budgets, costing and reports",kind:"optional",dependencies:["masters"],grant:"Projects"},

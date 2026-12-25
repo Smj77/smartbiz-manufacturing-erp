@@ -23,7 +23,7 @@ type Draft={action:Action;key:string;id?:string;caption:string;suppliers:string[
 const money=(amount:string,currency:string)=>currency+" "+Number(amount).toLocaleString("en-IN",{minimumFractionDigits:2,maximumFractionDigits:2});
 const paths:Record<string,string>={requisitions:"Requisitions",rfqs:"RFQs",quotations:"Quotations",comparison:"Compare","goods-receipts":"Receipts",returns:"Returns",invoices:"Invoices",payments:"Payments","purchase-reports":"Reports"};
 
-export function Buying({section}:{section:string}){
+export function Buying({section,tracking}:{section:string;tracking:boolean}){
   const navigate=useNavigate();
   const [data,set]=useState<Data>(),[tick,refresh]=useState(0),[query,filter]=useState("");
   const [draft,edit]=useState<Draft>(),[error,fail]=useState(""),[busy,wait]=useState(false),[message,notice]=useState("");
@@ -41,7 +41,8 @@ export function Buying({section}:{section:string}){
   async function post(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
     if(!draft||busy)return;
-    const body={...Object.fromEntries(new FormData(e.currentTarget)),action:draft.action,id:draft.id,key:draft.key,
+    const {lot,serial,expiry,...fields}=Object.fromEntries(new FormData(e.currentTarget));
+    const body={...fields,...(tracking&&draft.action==="receive"&& (lot||serial||expiry)?{tracking:{lot,serial,expiry:expiry||null}}:{}),action:draft.action,id:draft.id,key:draft.key,
       suppliers:draft.suppliers};
     fail("");wait(true);
     try{
@@ -149,6 +150,11 @@ export function Buying({section}:{section:string}){
           </>}
           {a==="award"&&<Alert severity="info">This closes the RFQ and creates a draft purchase order for review.</Alert>}
           {a==="receive"&&select("warehouse","Receiving warehouse",d.warehouses.filter(w=>!draft.fixed||w.id===draft.warehouse),draft.warehouse)}
+          {tracking&&a==="receive"&&<>
+            <TextField name="lot" label="Lot or batch" inputProps={{maxLength:64}}/>
+            <TextField type="date" name="expiry" label="Lot expiry" InputLabelProps={{shrink:true}}/>
+            <TextField name="serial" label="Serial number" helperText="Enter one serial for a quantity of one." inputProps={{maxLength:80}}/>
+          </>}
           {a==="return"&&<Alert severity="warning">Stock will decrease and this quantity will reopen for replacement on the order.</Alert>}
           {["request","receive","return"].includes(a)&&amountField("quantity","Quantity","0.001",draft.maximum,draft.maximum)}
           {["invoice","quote","pay"].includes(a)&&<TextField name="reference" required label={a==="pay"?"Payment reference":a==="quote"?"Supplier quotation number":"Supplier invoice number"} inputProps={{maxLength:60}}/>}

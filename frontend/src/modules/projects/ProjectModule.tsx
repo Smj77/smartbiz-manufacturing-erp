@@ -49,6 +49,7 @@ type Dashboard = {
   inbox: number;
   overdue: number;
   overdueMilestones:number;
+  progress:{id:string;code:string;name:string;plannedEnd:string;completion:number|null}[];
   budgets:{currency:string;total:string}[];
   costs:{currency:string;_sum:{actual:string;commitment:string}}[];
   funds: { currency: string; _sum: { investment: string } }[];
@@ -67,7 +68,7 @@ function DashboardView({
 }: {
   data: Dashboard;
   finance: boolean;
-  open: (s: string) => void;
+  open: (s: string,id?:string) => void;
 }) {
   const total = data.groups.reduce((n, g) => n + g._count, 0);
   const count = (status: string) => data.groups.find((g) => g.status === status)?._count ?? 0;
@@ -119,6 +120,19 @@ function DashboardView({
         <Button variant="outlined" onClick={()=>open("Project Master")}>Browse projects</Button>
         {finance&&<Button variant="outlined" onClick={()=>open("Proposals")}>Review proposals</Button>}
       </Stack>
+      {!!data.progress.length&&<Paper variant="outlined" sx={{p:2}}>
+        <Typography variant="h6">Project progress</Typography>
+        <Typography variant="body2" color="text.secondary">Up to five open projects by planned end date. Progress uses the planning task weights.</Typography>
+        {data.progress.map(p=><Box key={p.id} mt={1.5}>
+          <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap">
+            <Button sx={{p:0,textAlign:"left",overflowWrap:"anywhere"}} onClick={()=>open("Project Master",p.id)}>{p.code} / {p.name}</Button>
+            <Typography variant="caption" sx={{ml:"auto"}}>Due {p.plannedEnd.slice(0,10)}</Typography>
+            <Typography fontWeight={700}>{p.completion===null?"No tasks":p.completion.toFixed(1)+"%"}</Typography>
+          </Stack>
+          {p.completion!==null&&<LinearProgress aria-label={p.code+" completion"} variant="determinate" value={p.completion}
+            sx={{height:6,borderRadius:1,mt:.5,"& .MuiLinearProgress-bar":{bgcolor:"#00827e"}}}/>}
+        </Box>)}
+      </Paper>}
       <Box sx={grid}>
         <Paper variant="outlined" sx={{ p: 2 }}>
           <Typography variant="h6" mb={1}>

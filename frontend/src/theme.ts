@@ -1,5 +1,10 @@
 import { createTheme } from "@mui/material/styles";
 
+export const navigationColors = {
+  background: "#002d56", selected: "#125076", accent: "#57e2cc",
+  text: "#dceaf5", muted: "#acc9df", rail: "#315373"
+} as const;
+
 export const theme = createTheme({
   palette: {
     mode: "light",

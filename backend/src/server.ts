@@ -2,6 +2,7 @@ import {randomUUID} from "node:crypto";
 import {inventoryReady,stock} from "./stockLedger";
 import {inventory} from "./inventory";
 import {procurement,procurementReady} from "./procurement";
+import {masterDetails,findPartner,PartnerConflict} from "./masterDetails";
 import {masters,presets,setDefault,workforceReady} from "./masters";
 import {overview} from "./overview";
 import {modules,applyPolicy,preferences,moduleRoutes} from "./modules";
@@ -69,7 +70,7 @@ const requirePermission = (module: string, action: string): express.RequestHandl
 
 const requireSettingsAdmin: express.RequestHandler = (req, res, next) => {
   if (!req.smartbizAuth) return res.status(401).json({ error: "Sign in to continue." });
-  if (!req.smartbizAuth.roleNames.some((name) => name === "Super Admin" || name === "Company Admin")) {
+  if (!req.smartbizAuth.moduleAdmin) {
     return res.status(403).json({ error: "Company administrator access is required." });
   }
   next();
@@ -145,7 +146,7 @@ app.use("/api", (req, res, next) => {
 });
 
 app.get("/api/overview/:module",overview(prisma));
-app.use("/api/masters",masters(prisma));
+app.use("/api/masters",masterDetails(prisma),masters(prisma));
 app.use("/api/modules",moduleRoutes(prisma));
 const requireModule=(key:string):express.RequestHandler=>(req,res,next)=>{
   if(!req.smartbizAuth?.enabledModules.includes(key))return res.status(403).json({error:"Module unavailable."});
@@ -285,6 +286,7 @@ const customerInput = z.object({
 });
 
 function errorMessage(error: unknown) {
+  if(error instanceof PartnerConflict)return error.message;
   const diagnostic = error && typeof error === "object" ? error as { name?: string; code?: string } : {};
   console.error("SmartBiz request failed:", diagnostic.name ?? "UnknownError", diagnostic.code ?? "no-code");
   if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
@@ -401,6 +403,7 @@ app.get("/api/items", requirePermission("Masters", "view"), async (req, res) => 
       type: Object.entries(itemTypes).find(([, value]) => value === item.itemType)?.[0] ?? item.itemType,
       categoryId:item.category?.companyId===company.id?item.category.id:null,
       unit: item.unit.code,
+      sellingPrice:item.sellingPrice.toString(),
       stock: stockByItem.get(item.id) ?? 0,
       minimumStock: Number(item.minimumStock)
     })));
@@ -598,7 +601,7 @@ async function createPO(tx:Prisma.TransactionClient,auth:SmartBizAuth,data:z.inf
         if (!supplier) throw new Error("Select an active supplier for this company.");
       } else {
         const supplierName = data.newSupplierName!;
-        const existing = await tx.supplier.findUnique({ where: { companyId_name: { companyId: company.id, name: supplierName } }, select: { id: true } });
+        const existing = await findPartner(tx,company.id,"supplier",supplierName);
         const supplier = existing ?? await tx.supplier.create({ data: { companyId: company.id, name: supplierName }, select: { id: true } });
         supplierId = supplier.id;
       }
@@ -727,7 +730,7 @@ app.put("/api/purchases/:id", requirePermission("Purchase", "edit"), async (req,
         if (!supplier) throw new Error("Select an active supplier for this company.");
       } else {
         const supplierName = parsed.data.newSupplierName!;
-        const existing = await tx.supplier.findUnique({ where: { companyId_name: { companyId: company.id, name: supplierName } }, select: { id: true } });
+        const existing = await findPartner(tx,company.id,"supplier",supplierName);
         const supplier = existing ?? await tx.supplier.create({ data: { companyId: company.id, name: supplierName }, select: { id: true } });
         supplierId = supplier.id;
       }
@@ -869,7 +872,7 @@ app.post("/api/sales", requirePermission("Sales", "create"), async (req, res) =>
         if (!customer) throw new Error("Select an active customer for this company.");
       } else {
         const name = parsed.data.newCustomerName!;
-        const existing = await tx.customer.findUnique({ where: { companyId_name: { companyId: company.id, name } }, select: { id: true } });
+        const existing = await findPartner(tx,company.id,"customer",name);
         customerId = (existing ?? await tx.customer.create({ data: { companyId: company.id, name }, select: { id: true } })).id;
       }
       return tx.salesOrder.create({ data: { companyId: company.id, customerId, orderNumber: await allocate(tx,company.id,"SO",parsed.data.orderDate), orderDate: new Date(`${parsed.data.orderDate}T00:00:00.000Z`), status: parsed.data.status, notes: parsed.data.notes || null, lines: { create: parsed.data.lines.map((line) => ({ itemId: line.itemId, quantity: line.quantity, rate: line.rate, taxPercent: line.taxPercent, lineTotal: amounts(line.quantity, line.rate, line.taxPercent).total })) } }, include: { customer: true, lines: { include: { item: true } } } });
@@ -902,7 +905,7 @@ app.put("/api/sales/:id", requirePermission("Sales", "edit"), async (req, res) =
         if (!customer) throw new Error("Select an active customer for this company.");
       } else {
         const name = parsed.data.newCustomerName!;
-        const match = await tx.customer.findUnique({ where: { companyId_name: { companyId: company.id, name } }, select: { id: true } });
+        const match = await findPartner(tx,company.id,"customer",name);
         customerId = (match ?? await tx.customer.create({ data: { companyId: company.id, name }, select: { id: true } })).id;
       }
       return tx.salesOrder.update({ where: { id: existing.id, companyId: company.id, status: "DRAFT" }, data: { customerId, orderNumber: existing.orderNumber, orderDate: new Date(`${parsed.data.orderDate}T00:00:00.000Z`), status: parsed.data.status, notes: parsed.data.notes || null, lines: { deleteMany: {}, create: parsed.data.lines.map((line) => ({ itemId: line.itemId, quantity: line.quantity, rate: line.rate, taxPercent: line.taxPercent, lineTotal: amounts(line.quantity, line.rate, line.taxPercent).total })) } }, include: { customer: true, lines: { include: { item: true } } } });
@@ -945,7 +948,10 @@ app.post("/api/customers", requirePermission("Masters", "create"), async (req, r
   try {
     const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.status(409).json({ error: "Create a company before adding customers." });
-    const customer = await prisma.customer.create({ data: {
+    const customer = await prisma.$transaction(async tx=>{
+      if(await findPartner(tx,company.id,"customer",parsed.data.name))
+        throw new PartnerConflict("A customer with this name already exists. Use the existing record.");
+      return tx.customer.create({ data: {
       companyId: company.id,
       name: parsed.data.name,
       contactPerson: parsed.data.contactPerson || null,
@@ -970,8 +976,10 @@ app.post("/api/customers", requirePermission("Masters", "create"), async (req, r
         isPrimary: site.isPrimary || index === 0
       })) }
     }, include: { sites: true } });
+    });
     res.status(201).json({ id: customer.id, name: customer.name, sites: customer.sites.map((site) => ({ id: site.id, siteCode: site.siteCode, siteName: site.siteName, siteType: site.siteType, isPrimary: site.isPrimary })) });
   } catch (error) {
+    if(error instanceof PartnerConflict)return res.status(409).json({error:error.message});
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return res.status(409).json({ error: "A customer with this name or site code already exists." });
     res.status(400).json({ error: errorMessage(error) });
   }
@@ -1048,7 +1056,10 @@ app.post("/api/suppliers", requirePermission("Masters", "create"), async (req, r
   try {
     const company = await prisma.company.findUnique({ where: { id: req.smartbizAuth!.companyId } });
     if (!company) return res.status(409).json({ error: "Create a company before adding suppliers." });
-    const supplier = await prisma.supplier.create({
+    const supplier = await prisma.$transaction(async tx=>{
+      if(await findPartner(tx,company.id,"supplier",parsed.data.name))
+        throw new PartnerConflict("A supplier with this name already exists. Use the existing record.");
+      return tx.supplier.create({
       data: {
         companyId: company.id,
         name: parsed.data.name,
@@ -1078,12 +1089,14 @@ app.post("/api/suppliers", requirePermission("Masters", "create"), async (req, r
       },
       include: { sites: true }
     });
+    });
     res.status(201).json({
       id: supplier.id,
       name: supplier.name,
       sites: supplier.sites.map((site) => ({ id: site.id, siteCode: site.siteCode, siteName: site.siteName, siteType: site.siteType, isPrimary: site.isPrimary }))
     });
   } catch (error) {
+    if(error instanceof PartnerConflict)return res.status(409).json({error:error.message});
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
       return res.status(409).json({ error: "A supplier with this name already exists for the company." });
     }
@@ -1203,9 +1216,9 @@ app.put("/api/admin/users/:id", requirePermission("Settings", "edit"), requireSe
     if (roles.length !== roleIds.length) return res.status(400).json({ error: "Select active roles belonging to this company." });
     if (roles.some((role) => role.name === "Super Admin") && !auth.roleNames.includes("Super Admin")) return res.status(403).json({ error: "Only a Super Admin can assign the Super Admin role." });
     const wasAdmin = existing.roles.some((entry) => ["Company Admin", "Super Admin"].includes(entry.role.name));
-    const remainsAdmin = roles.some((role) => ["Company Admin", "Super Admin"].includes(role.name)) && parsed.data.isActive;
+    const remainsAdmin = roles.some((role) => role.isSystem && ["Company Admin", "Super Admin"].includes(role.name)) && parsed.data.isActive;
     if (wasAdmin && !remainsAdmin) {
-      const otherAdmins = await prisma.user.count({ where: { companyId: auth.companyId, isActive: true, id: { not: existing.id }, roles: { some: { role: { isActive: true, name: { in: ["Company Admin", "Super Admin"] } } } } } });
+      const otherAdmins = await prisma.user.count({ where: { companyId: auth.companyId, isActive: true, id: { not: existing.id }, roles: { some: { role: { isSystem: true, isActive: true, name: { in: ["Company Admin", "Super Admin"] } } } } } });
       if (otherAdmins === 0) return res.status(409).json({ error: "The last active Company Admin cannot be removed or deactivated." });
     }
     const updated = await prisma.$transaction(async (tx) => {

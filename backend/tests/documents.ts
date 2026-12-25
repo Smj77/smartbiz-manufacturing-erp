@@ -130,6 +130,10 @@ async function test() {
   const salesSummary=await summaryFor("sales");
   assert.deepEqual(salesSummary.rows.map((r:any)=>r.id),[so.id]);
   assert.equal(salesSummary.amounts.length,0);
+  assert.equal(salesSummary.trend.length,6);
+  assert.equal(salesSummary.trend.reduce((n:number,b:any)=>n+b.value,0),0);
+  assert.equal(salesSummary.attention[0].count,1);
+  assert(!(await summaryFor("finance")).amounts.some((a:any)=>a.label==="Supplier outstanding"));
   assert.equal((await summaryFor("procurement")).rows[0].id,po.id);
   assert.equal((await summaryFor("inventory")).metrics[0].value,1);
   assert.equal((await summaryFor("production")).rows.length,0);
@@ -137,7 +141,13 @@ async function test() {
   await db.$executeRaw`INSERT INTO bom_headers(id,company_id,product_item_id) VALUES(${bomId}::uuid,${companyId}::uuid,${item.id}::uuid)`;
   await db.$executeRaw`INSERT INTO production_orders(company_id,order_number,bom_id,product_item_id,planned_quantity,status,planned_end)
     VALUES(${companyId}::uuid,'PROD-01',${bomId}::uuid,${item.id}::uuid,5,'IN_PROGRESS',CURRENT_DATE-3)`;
+  await db.$executeRaw`INSERT INTO production_materials(production_order_id,material_item_id,planned_quantity)
+    SELECT id,${item.id}::uuid,2 FROM production_orders WHERE company_id=${companyId}::uuid`;
+  await db.$executeRaw`INSERT INTO production_outputs(production_order_id,wastage_quantity)
+    SELECT id,1 FROM production_orders WHERE company_id=${companyId}::uuid`;
   const production=await summaryFor("production");
+  assert.equal(production.attention.find((a:any)=>a.label.includes("material issues")).count,1);
+  assert.equal(production.attention.find((a:any)=>a.label.includes("wastage")).count,1);
   assert.equal(production.rows[0].title,"PROD-01");
   assert.equal(production.metrics.find((m:any)=>m.label==="Past planned end").value,1);
   assert.equal(production.metrics.find((m:any)=>m.label==="In progress").value,1);
@@ -186,7 +196,8 @@ async function test() {
   assert((await db.auditLog.count({ where: { companyId, action: "documents.generate" } })) >= 3);
   const browser = await chromium.launch({ channel: process.platform === "win32" ? "msedge" : undefined });
   try {
-    const page = await browser.newPage({ viewport: { width: 840, height: 1200 } });
+    const context = await browser.newContext({ viewport: { width: 840, height: 1200 } });
+    const page = await context.newPage();
     page.setDefaultTimeout(5500);
     page.on("pageerror", (e) => console.error("UI:", e.message));
     const url = "http://127.0.0.1:" + addr.port;
@@ -211,6 +222,11 @@ async function test() {
     await page.getByLabel("Collapse navigation").click();
     await page.getByLabel("Expand navigation").click();
     const search=page.getByLabel("Search SmartBiz modules");
+    await search.fill("purchase-order");
+    await search.press("ArrowDown");
+    assert.equal(await page.evaluate(()=>document.activeElement?.id),"module-procurement");
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await page.evaluate(()=>document.activeElement?.textContent),"Purchase Orders");
     await search.fill("PO");
     await search.press("Enter");
     await page.waitForURL("**/procurement/purchase-orders");
@@ -284,10 +300,21 @@ async function test() {
     await page.getByText("Screen unavailable").waitFor();
     await page.goto(url+"/settings/modules");
     await page.getByText("Activation history").waitFor();
+    await page.getByText("Development roadmap").waitFor();
+    assert(await page.getByRole("checkbox",{name:"Inventory",exact:true}).isDisabled());
+    const otherTab=await context.newPage();
+    await otherTab.setViewportSize({width:1440,height:900});
+    await otherTab.goto(url+"/sales/sales-orders");
+    await otherTab.getByText("Screen unavailable").waitFor();
     await page.getByRole("checkbox",{name:"Sales",exact:true}).click();
+    await page.getByLabel("Reason for change (optional)").fill("Resume order processing");
     await page.getByRole("button",{name:"Confirm change"}).click();
     await page.getByText("Sales enabled by Test",{exact:false}).waitFor();
+    await otherTab.getByLabel("Business modules").getByText("Sales",{exact:true}).waitFor();
+    await otherTab.close();
+    await page.getByText("Resume order processing").waitFor();
     assert.equal((await state()).history.length,2);
+    assert.equal((await state()).history[0].version,2);
     await req("sales","GET");
     await req("modules/sales/history","GET",{},403);
     const old=process.env.SMARTBIZ_MODULE_ENTITLEMENTS;
@@ -302,6 +329,20 @@ async function test() {
       else process.env.SMARTBIZ_MODULE_ENTITLEMENTS=old;
     }
     await req("purchases","GET");
+    await req("modules/sales","PUT",{enabled:false,version:2,reason:"x".repeat(251)},400);
+    await req("modules/production","PUT",{enabled:false,version:0});
+    await req("modules/inventory","PUT",{enabled:false,version:0});
+    await req("modules/finance","PUT",{enabled:false,version:0});
+    await req("modules/production","PUT",{enabled:true,version:1},409);
+    assert.deepEqual((await state()).items.find((m:any)=>m.key==="production").blockedBy,["inventory"]);
+    for(const key of ["inventory","production","finance"]){
+      await req("overview/"+key,"GET",{},403);
+      const rows=await (await req("modules/"+key+"/history","GET")).json();
+      for(const row of rows)assert.deepEqual(Object.keys(row).sort(),["code","createdAt","status"]);
+      if(key==="production")assert(rows.some((row:any)=>row.code==="PROD-01"));
+      await req("modules/"+key,"PUT",{enabled:true,version:1});
+      await req("modules/"+key+"/history","GET",{},403);
+    }
     console.log("Module gates, admin UI, active sessions, audit, archives, tenant scope, stale versions and preferences passed");
     await req("masters/units","GET",{},403);
     await grant("Masters","view");
@@ -309,7 +350,26 @@ async function test() {
     const create=async(kind:string,body:unknown)=>(await (await req("masters/"+kind,"POST",body,201)).json()).id;
     await req("masters/units","POST",{name:"Boxes",code:"BOX",decimalPlaces:0},403);
     await grant("Masters","create");
+    await req("masters/items/"+item.id+"/details","PUT",{},403);
     await grant("Masters","edit");
+    await req("masters/customers/"+customer.id+"/details","GET",{},404);
+    const detail=async(path:string)=>(await req("masters/"+path+"/details","GET")).json();
+    const revise=async(path:string,version:string,body:object,status=200)=>{
+      const result=await fetch(url+"/api/masters/"+path+"/details",{method:"PUT",
+        headers:{cookie:"smartbiz_session="+token,"content-type":"application/json","If-Match":version},body:JSON.stringify(body)});
+      assert.equal(result.status,status);
+    };
+    for(const kind of ["customers","suppliers"]){
+      const partner=(await (await req(kind,"GET")).json())[0];
+      const key=kind+"/"+partner.id;
+      const current=await detail(key);
+      const fields={...current.fields,contactPerson:"Test coordinator",email:"contact@example.com"};
+      await revise(key,current.version,{...fields,openingBalance:42},400);
+      await revise(key,current.version,fields);
+      await revise(key,current.version,current.fields,409);
+      assert.equal((await detail(key)).fields.email,fields.email);
+      await req(kind,"POST",{name:partner.name.toUpperCase().replace(" ","   "),sites:[{siteCode:"HQ",siteName:"Main",siteType:"BOTH"}]},409);
+    }
     await grant("Projects","configure");
     const categoryId=await create("categories",{name:"Castings"});
     await req("masters/categories","POST",{name:"castings"},409);
@@ -359,6 +419,13 @@ async function test() {
     await page.getByText("Packing materials saved.").waitFor();
     await page.goto(url+"/masters/items");
     await page.getByText("Machined parts",{exact:true}).first().waitFor();
+    await page.getByLabel("Search code, name, type, unit or category").fill("B01");
+    await page.getByRole("button",{name:"Edit Casting",exact:true}).click();
+    await page.getByLabel("Selling price").fill("123.4567");
+    await page.getByRole("button",{name:"Save changes"}).click();
+    await page.getByText("123.4567",{exact:true}).waitFor();
+    await page.goto(url+"/sales/sales-orders/new");
+    await page.waitForFunction(()=>document.querySelector<HTMLInputElement>('input[step="0.0001"]')?.value==="123.4567");
     for(const kind of ["employees","resources","warehouses","units","tax-codes","payment-terms","departments"]){
       await page.goto(url+"/masters/"+kind);
       await page.getByText(/of [0-9]+ records/).waitFor();
@@ -380,6 +447,9 @@ async function test() {
     await db.userRole.create({data:{companyId,userId:reviewer.id,roleId:role.id}});
     const reviewerToken=randomUUID();
     await db.authSession.create({data:{companyId,userId:reviewer.id,tokenHash:sha256(reviewerToken),expiresAt:new Date(Date.now()+600000)}});
+    assert(!(await summaryFor("procurement")).attention?.some((a:any)=>a.screen==="requisitions"));
+    const reviewSummary=await (await req("overview/procurement","GET",{},200,reviewerToken)).json();
+    assert.equal(reviewSummary.attention.find((a:any)=>a.screen==="requisitions").count,1);
     await post("review",decision,200,reviewerToken);
     const supplier=(await purchaseData()).suppliers[0].id;
     const outsider=await db.supplier.create({data:{companyId:other.id,name:"Restricted"}});
@@ -388,10 +458,21 @@ async function test() {
     await post("rfq",{id:pr.id,suppliers:[supplier,competitor.id]});
     const offers=(await purchaseData()).quotes;
     assert.equal(offers.length,2);
-    for(const [i,q] of offers.entries())await post("quote",{id:q.id,reference:"Q"+i,rate:String(10+i),tax:"18",date:today});
-    const award={id:offers[0].id,key:randomUUID()};
+    await post("quote",{id:offers[0].id,reference:"Q0",rate:"10",tax:"18",date:today});
+    const first=(await purchaseData()).quotes.find((q:any)=>q.id===offers[0].id);
+    assert.equal(first.pending,1);
+    await post("quote",{id:offers[1].id,reference:"Q1",rate:"11",tax:"18",date:"2099-01-01"});
+    await post("award",{id:first.id,version:first.version},409);
+    const compared=await purchaseData();
+    const higher=compared.quotes.find((q:any)=>q.id===offers[1].id);
+    assert.equal(Number(higher.premium),5.9);
+    assert.equal(higher.late,true);
+    assert.equal(higher.pending,0);
+    assert.equal(compared.requests[0].reviewer,"Reviewer");
+    const award={id:offers[0].id,key:randomUUID(),version:higher.version,reason:"Best delivered price"};
     const draft=await post("award",award);
     assert.equal((await post("award",award)).id,draft.id);
+    assert.equal((await purchaseData()).requests[0].awardReason,award.reason);
     await post("award",{id:offers[1].id},409);
     const order=await db.purchaseOrder.findUniqueOrThrow({where:{id:draft.id},include:{lines:true}});
     assert.equal(order.status,"DRAFT");
@@ -409,10 +490,25 @@ async function test() {
     const bill=await post("invoice",invoice);
     await post("invoice",invoice,409);
     await post("return",{id:g.id,quantity:"1",reason:"Invoiced"},409);
-    await post("pay",{id:bill.id,amount:"60",reference:"PAY-1"});
+    assert.equal((await purchaseData()).invoices[0].bucket,"Due today");
+    const payment={id:bill.id,amount:"60",reference:"PAY-1",expectedBalance:"106.20",key:randomUUID()};
+    const paid=await post("pay",payment);
+    assert.equal((await post("pay",payment)).id,paid.id);
+    await post("pay",{id:bill.id,reference:"STALE",amount:"10",expectedBalance:"106.20"},409);
+    const partial=await purchaseData();
+    assert.equal(Number(partial.balances[0].dueToday),46.2);
+    assert.equal(Number(partial.invoices[0].paid),60);
+    assert.equal(partial.invoices[0].orderNumber,po.number);
+    assert.equal(partial.payments.length,1);
+    const outstanding=async(key:string)=>Number((await summaryFor(key)).amounts.find((a:any)=>a.label==="Supplier outstanding").amount);
+    assert.equal(await outstanding("finance"),46.2);
+    assert.equal(await outstanding("procurement"),46.2);
     await post("pay",{id:bill.id,amount:"60",reference:"PAY-2"},409);
     await post("pay",{id:bill.id,amount:"46.20",reference:"PAY-2"});
     assert.equal(Number((await purchaseData()).invoices[0].balance),0);
+    assert.equal(await outstanding("finance"),0);
+    assert.equal((await purchaseData()).invoices[0].bucket,"Paid");
+    assert.equal(Number((await summaryFor("finance")).amounts.find((a:any)=>a.label==="Supplier payments this month").amount),106.2);
     const [totals]=await db.$queryRawUnsafe<any[]>("SELECT count(*)::int n,sum(quantity_delta) qty FROM inventory_transactions WHERE company_id=$1::uuid AND reference_type='GRN'",companyId);
     assert.equal(totals.n,2);assert.equal(Number(totals.qty),1);
     const excel=await req("procurement/export","GET");
@@ -422,6 +518,12 @@ async function test() {
       await page.goto(url+"/procurement/"+screen);
       await page.getByText(heading,{exact:false}).first().waitFor();
     }
+    await page.goto(url+"/procurement/comparison");
+    await page.getByText(/Best delivered price/).first().waitFor();
+    await page.goto(url+"/procurement/invoices");
+    await page.getByRole("combobox",{name:"Show records"}).click();
+    await page.getByRole("option",{name:"Unpaid",exact:true}).click();
+    await page.getByText("Supplier invoices (0)",{exact:true}).waitFor();
     await page.goto(url+"/procurement/requisitions");
     await page.getByRole("button",{name:"Submit requisition"}).click();
     await page.getByRole("combobox",{name:/Item/}).click();
@@ -473,13 +575,20 @@ async function test() {
     await move("cost",{item:part.id,cost:"12.50",previous:"0"});
     const snap=await inv();
     assert.equal(Number(snap.valuation),125);
+    const stockSummary=await summaryFor("inventory");
+    assert.equal(Number(stockSummary.amounts[0].amount),Number(snap.valuation));
     assert.equal(snap.drift,0);
     assert.equal(snap.ledger.filter((r:any)=>r.serial==="S-101").length,4);
     assert.equal(snap.positions.filter((r:any)=>r.lot==="B-123").length,2);
     const foreignWh=await db.warehouse.create({data:{companyId:other.id,name:"Private warehouse"}});
     await move("transfer",{...loc,quantity:"1",destination:foreignWh.id},400);
     await move("transfer",{...loc,quantity:"1",destination:wh},400);
-    await db.item.update({where:{id:part.id},data:{minimumStock:15}});
+    const itemPath="items/"+part.id, beforeEdit=await detail(itemPath);
+    await revise(itemPath,beforeEdit.version,{...beforeEdit.fields,stock:100},400);
+    await revise(itemPath,beforeEdit.version,{...beforeEdit.fields,sellingPrice:"abc"},400);
+    await revise(itemPath,beforeEdit.version,{...beforeEdit.fields,sellingPrice:"999999999999.0001"},400);
+    await revise(itemPath,beforeEdit.version,{...beforeEdit.fields,minimumStock:"15"});
+    assert.equal((await detail(itemPath)).fields.sellingPrice,"123.4567");
     assert.equal(Number((await inv()).reorder.find((r:any)=>r.item===part.id).shortfall),5);
     const again=await post("receive",{id:open.id,warehouse:wh,quantity:"1",tracking:{serial:"PO-007"}});
     await post("return",{id:again.id,quantity:"1",reason:"Defect"});
@@ -487,6 +596,18 @@ async function test() {
     const stockFile=await req("inventory/export","GET");
     assert.equal(Buffer.from(await stockFile.arrayBuffer()).subarray(0,2).toString(),"PK");
     console.log("Inventory ledger, reservations, transfer rollback, tracking, count review, reorder, valuation, GRN trace and Excel passed");
+    const repeated=await (await req("sales","POST",{orderDate:today,status:"DRAFT",newCustomerName:"TEST    customer",lines},201)).json();
+    assert.equal(repeated.customer,"Test customer");
+    assert.equal(await db.customer.count({where:{companyId}}),1);
+    const reusedPO=await (await req("purchases","POST",{orderDate:today,status:"DRAFT",newSupplierName:"TEST   supplier",lines},201)).json();
+    assert.equal(reusedPO.supplier,"Test supplier");
+    for(const kind of ["suppliers","customers"]){
+      const input={name:"New partner",sites:[{siteCode:"MAIN",siteName:"Main",siteType:"BOTH"}]};
+      const partner=await (await req(kind,"POST",input,201)).json();
+      assert.equal(partner.sites.length,1);
+      await req(kind,"POST",{...input,name:"NEW    PARTNER"},409);
+    }
+    console.log("Partner reuse, contact edits, stale writes, sales price defaults and reorder settings passed");
     await page.setContent(initial);
     await page.screenshot({ path: join(tmpdir(), "smartbiz-order-test.png") });
   } finally {

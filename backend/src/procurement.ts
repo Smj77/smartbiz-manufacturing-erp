@@ -22,11 +22,11 @@ const command=z.discriminatedUnion("action",[
   z.object({action:z.literal("review"),id:uuid,decision:z.enum(["Approved","Rejected"]),reason:remark}),
   z.object({action:z.literal("rfq"),id:uuid,suppliers:z.array(uuid).min(1).max(50)}),
   z.object({action:z.literal("quote"),id:uuid,reference:ref,rate:z.string().regex(/^\d{1,10}(\.\d{1,4})?$/).refine(v=>new D(v).gt(0)),tax:z.string().regex(/^\d{1,3}(\.\d{1,3})?$/).refine(v=>+v<=100),date}),
-  z.object({action:z.literal("award"),id:uuid}),
+  z.object({action:z.literal("award"),id:uuid,version:z.string().length(64).optional(),reason:z.string().trim().max(500).optional()}),
   z.object({action:z.literal("receive"),id:uuid,warehouse:uuid,quantity,tracking:tracking.optional()}),
   z.object({action:z.literal("return"),id:uuid,quantity,reason:remark}),
   z.object({action:z.literal("invoice"),id:uuid,reference:ref,amount:cash,date}),
-  z.object({action:z.literal("pay"),id:uuid,reference:ref,amount:cash})
+  z.object({action:z.literal("pay"),id:uuid,reference:ref,amount:cash,expectedBalance:cash.optional()})
 ]);
 const rights={request:["create"],review:["approve"],rfq:["create"],quote:["create"],award:["approve","create"],
   receive:["PurchaseReceipts:create","Inventory:view","Inventory:create"],return:["PurchaseReturns:create","Inventory:view","Inventory:create"],invoice:["SupplierInvoices:create"],pay:["SupplierPayments:create"]};
@@ -41,11 +41,41 @@ type Req={id:string;number:string;item:string;name:string;quantity:Prisma.Decima
 type Quote={id:string;request:string;supplier:string;rate:Prisma.Decimal|null;tax:Prisma.Decimal;delivery:string;reference:string};
 type Line={id:string;po:string;number:string;item:string;currency:string;supplier:string;rate:Prisma.Decimal;discount:Prisma.Decimal;tax:Prisma.Decimal;available:Prisma.Decimal;warehouse:string|null};
 type Receipt=Line&{receipt:string;line:string;net:Prisma.Decimal;invoiced:boolean;warehouse:string;cost:Prisma.Decimal};
-type Invoice={id:string;balance:Prisma.Decimal;reference:string;currency:string};
+type Invoice={due:string;amount:Prisma.Decimal;id:string;balance:Prisma.Decimal;reference:string;currency:string};
+function compareOffers(r:Req,offers:Quote[],currency:string){
+  const priced=offers.map(q=>({...q,total:q.rate?amounts(r.quantity,q.rate,q.tax).total:null}));
+  const totals=priced.flatMap(q=>q.total?[q.total]:[]);
+  const best=totals.length?D.min(...totals):null;
+  const version=sha256(JSON.stringify([currency,r.id,r.quantity,r.required,
+    priced.map(q=>[q.id,q.total,q.delivery]).sort(([a],[b])=>String(a).localeCompare(String(b)))]));
+  return priced.map(q=>({...q,version,pending:offers.length-totals.length,
+    premium:q.total&&best?q.total.minus(best):null,late:!!q.delivery&&q.delivery>r.required}));
+}
+
+function summarizeInvoices(rows:Invoice[],today:string){
+  const totals=new Map<string,{currency:string;outstanding:Prisma.Decimal;overdue:Prisma.Decimal;dueToday:Prisma.Decimal}>();
+  const invoices=rows.map(f=>{
+    const days=Math.round((Date.parse(today)-Date.parse(f.due))/86400000);
+    const bucket=f.balance.isZero()?"Paid":days<0?"Upcoming":days===0?"Due today":
+      days<=30?"1-30 days overdue":days<=60?"31-60 days overdue":"61+ days overdue";
+    const group=totals.get(f.currency)??{currency:f.currency,outstanding:new D(0),overdue:new D(0),dueToday:new D(0)};
+    group.outstanding=group.outstanding.plus(f.balance);
+    if(days>0)group.overdue=group.overdue.plus(f.balance);
+    if(days===0)group.dueToday=group.dueToday.plus(f.balance);
+    totals.set(f.currency,group);
+    return {...f,bucket,paid:f.amount.minus(f.balance)};
+  });
+  return {invoices,balances:[...totals.values()]};
+}
 function requests(tx:Tx,c:string){
   return tx.$queryRaw<Req[]>`SELECT r.id,r.number,r.item_id item,i.name,u.code unit,r.quantity,r.actor,r.status,r.required_on::text required,
+    author.full_name AS requester,reviewer.full_name AS reviewer,
+    (SELECT a.details->>'reason' FROM audit_logs a WHERE a.company_id=r.company_id AND a.entity_type='Procurement'
+      AND a.entity_id=r.order_id::text AND a.action='procurement.award' ORDER BY a.created_at DESC LIMIT 1) AS "awardReason",
     r.rfq,r.purpose,r.decision,r.order_id AS "orderId",o.po_number AS "orderNumber" FROM purchase_requests r
     JOIN items i ON i.company_id=r.company_id AND i.id=r.item_id JOIN units u ON u.id=i.unit_id AND u.company_id=r.company_id
+    LEFT JOIN users author ON author.company_id=r.company_id AND author.id=r.actor
+    LEFT JOIN users reviewer ON reviewer.company_id=r.company_id AND reviewer.id=r.reviewer
     LEFT JOIN purchase_orders o ON o.company_id=r.company_id AND o.id=r.order_id
     WHERE r.company_id=${c}::uuid ORDER BY r.created_at DESC`;
 }
@@ -59,7 +89,7 @@ const orderFrom=Prisma.sql`FROM purchase_order_lines l JOIN purchase_orders o ON
   JOIN suppliers s ON s.company_id=o.company_id AND s.id=o.supplier_id
   JOIN items i ON i.id=l.item_id AND i.company_id=o.company_id JOIN units u ON u.id=i.unit_id AND u.company_id=o.company_id`;
 function lines(tx:Tx,c:string){
-  return tx.$queryRaw<Line[]>`SELECT ${orderFields},o.warehouse_id warehouse,
+  return tx.$queryRaw<Line[]>`SELECT ${orderFields},o.warehouse_id warehouse,coalesce(l.expected_date,o.expected_date)::text expected,
     l.quantity-coalesce((SELECT sum(quantity) FROM project_cost_transactions pc WHERE pc.company_id=o.company_id
       AND pc.purchase_line_id=l.id AND pc.kind='Order'),0)
     -coalesce((SELECT sum(t.quantity_delta) FROM goods_receipt_lines gl JOIN goods_receipts g ON g.id=gl.goods_receipt_id
@@ -84,11 +114,12 @@ function receipts(tx:Tx,c:string){
     WHERE o.company_id=${c}::uuid AND g.status='POSTED' ORDER BY g.created_at DESC`;
 }
 function invoices(tx:Tx,c:string){
-  return tx.$queryRaw<Invoice[]>`SELECT f.id,f.reference,f.amount,f.currency,f.due::text due,g.receipt_number grn,s.name,
+  return tx.$queryRaw<Invoice[]>`SELECT f.id,f.reference,f.amount,f.currency,f.due::text due,g.receipt_number grn,s.name,o.po_number AS "orderNumber",
     f.amount-coalesce((SELECT sum(p.amount) FROM supplier_payments p WHERE p.company_id=f.company_id AND p.invoice_id=f.id),0) balance
     FROM supplier_invoices f JOIN suppliers s ON s.company_id=f.company_id AND s.id=f.supplier_id
     JOIN goods_receipt_lines l ON l.id=f.receipt_line JOIN goods_receipts g ON g.id=l.goods_receipt_id AND g.company_id=f.company_id
-    WHERE f.company_id=${c}::uuid ORDER BY f.created_at DESC`;
+    JOIN purchase_orders o ON o.company_id=f.company_id AND o.id=g.purchase_order_id
+    WHERE f.company_id=${c}::uuid ORDER BY f.due,f.id`;
 }
 function match(r:Receipt){return amounts(r.net,r.rate,r.tax,r.discount).total}
 async function read(tx:Tx,a:Auth){
@@ -96,10 +127,16 @@ async function read(tx:Tx,a:Auth){
   const company=await tx.company.findUniqueOrThrow({where:{id:c},select:{currencyCode:true,settings:{select:{timezone:true}}}});
   const today=new Intl.DateTimeFormat("sv-SE",{timeZone:company.settings?.timezone||"Asia/Kolkata"}).format(new Date());
   const reqs=await requests(tx,c),offers=await quotes(tx,c);
+  const grouped=new Map<string,Quote[]>();
+  for(const q of offers){
+    const group=grouped.get(q.request)??[];
+    group.push(q);
+    grouped.set(q.request,group);
+  }
   const financial=allow(a,"invoice")||allow(a,"pay");
   const rs=await receipts(tx,c);
   return {today,exportable:a.permissions.has("Purchase:export"),currency:company.currencyCode,me:a.userId,actions:(Object.keys(rights) as (keyof typeof rights)[]).filter(k=>allow(a,k)),
-    requests:reqs,quotes:offers.map(q=>({...q,total:q.rate?amounts(reqs.find(r=>r.id===q.request)!.quantity,q.rate,q.tax).total:null})),
+    requests:reqs,quotes:reqs.flatMap(r=>compareOffers(r,grouped.get(r.id)??[],company.currencyCode)),
     items:await tx.item.findMany({where,select:{id:true,name:true,itemCode:true,unit:{select:{code:true}}},orderBy:{name:"asc"}}),
     suppliers:await tx.supplier.findMany({where,select:{id:true,name:true},orderBy:{name:"asc"}}),
     warehouses:await tx.warehouse.findMany({where:{companyId:c},select:{id:true,name:true},orderBy:{isDefault:"desc"}}),
@@ -108,9 +145,10 @@ async function read(tx:Tx,a:Auth){
     returns:await tx.$queryRaw`SELECT x.number,x.quantity,x.reason,g.receipt_number grn,x.created_at::date::text date FROM purchase_returns x
       JOIN goods_receipt_lines l ON l.id=x.receipt_line JOIN goods_receipts g ON g.id=l.goods_receipt_id AND g.company_id=x.company_id
       WHERE x.company_id=${c}::uuid ORDER BY x.created_at DESC`,
-    invoices:financial?await invoices(tx,c):[],
-    payments:allow(a,"pay")?await tx.$queryRaw`SELECT p.reference,p.amount,f.reference invoice,f.currency,p.created_at::date::text date FROM supplier_payments p
-      JOIN supplier_invoices f ON p.invoice_id=f.id AND p.company_id=f.company_id WHERE p.company_id=${c}::uuid ORDER BY p.created_at DESC`:[]
+    ...summarizeInvoices(financial?await invoices(tx,c):[],today),
+    payments:allow(a,"pay")?await tx.$queryRaw`SELECT p.reference,p.amount,f.reference invoice,f.currency,s.name,
+      (p.created_at AT TIME ZONE ${company.settings?.timezone||"Asia/Kolkata"})::date::text date FROM supplier_payments p
+      JOIN supplier_invoices f ON p.invoice_id=f.id AND p.company_id=f.company_id JOIN suppliers s ON s.company_id=f.company_id AND s.id=f.supplier_id WHERE p.company_id=${c}::uuid ORDER BY p.created_at DESC`:[]
   };
 }
 
@@ -145,7 +183,8 @@ async function execute(tx:Tx,a:Auth,v:z.infer<typeof command>,createPO:Order){
     return {id:r.id,number:n};
   }
   if(v.action==="quote"||v.action==="award"){
-    const q=(await quotes(tx,c)).find(x=>x.id===v.id);
+    const offers=await quotes(tx,c);
+    const q=offers.find(x=>x.id===v.id);
     check(q,"Invitation unavailable.",404);
     const r=(await requests(tx,c)).find(x=>x.id===q.request);
     check(r?.status==="Quoted","RFQ is closed.",409);
@@ -156,6 +195,8 @@ async function execute(tx:Tx,a:Auth,v:z.infer<typeof command>,createPO:Order){
       return {id:q.id,number:v.reference};
     }
     check(q.rate,"Enter the quotation first.");
+    const comparison=compareOffers(r,offers.filter(x=>x.request===r.id),company.currencyCode).find(x=>x.id===q.id)!;
+    check(!v.version||comparison.version===v.version,"Quotations changed. Refresh and compare the current offers before awarding.",409);
     check(await tx.item.findFirst({where:{id:r.item,companyId:c,isActive:true}})&&await tx.supplier.findFirst({where:{id:q.supplier,companyId:c,isActive:true}}),"Inactive item or supplier.");
     const order=await createPO(tx,a,{supplierId:q.supplier,orderDate:today,expectedDate:q.delivery,status:"DRAFT",currencyCode:company.currencyCode,
       vendorReference:q.reference,notes:r.number+" / "+r.rfq,lines:[{itemId:r.item,quantity:+r.quantity,rate:+q.rate,taxPercent:+q.tax}]});
@@ -166,6 +207,7 @@ async function execute(tx:Tx,a:Auth,v:z.infer<typeof command>,createPO:Order){
   if(v.action==="pay"){
     const f=(await invoices(tx,c)).find(x=>x.id===v.id);
     check(f,"Invoice unavailable.",404);
+    check(!v.expectedBalance||f.balance.eq(v.expectedBalance),"The invoice balance changed. Refresh before recording payment.",409);
     check(f.balance.gte(v.amount),"Payment exceeds outstanding balance.",409);
     await tx.$executeRaw`INSERT INTO supplier_payments(id,company_id,invoice_id,reference,amount,actor)
       VALUES(${id}::uuid,${c}::uuid,${v.id}::uuid,${v.reference},${new D(v.amount)},${u}::uuid)`;
@@ -227,7 +269,7 @@ export function procurement(db:PrismaClient,createPO:Order){
       function sheet(title:string,columns:string[],rows:object[]){
         const ws=book.addWorksheet(title,{views:[{state:"frozen",ySplit:1}]});
         ws.columns=columns.map(key=>({header:key.replace(/([A-Z])/g," $1").toUpperCase(),key,width:22}));
-        const numeric=new Set(["amount","balance","tax","rate","total","quantity","available","net","received"]);
+        const numeric=new Set(["premium","paid","amount","balance","tax","rate","total","quantity","available","net","received"]);
         for(const row of rows)ws.addRow(columns.map(key=>{
           const value=(row as Record<string,unknown>)[key];
           if(value==null)return "";
@@ -239,14 +281,14 @@ export function procurement(db:PrismaClient,createPO:Order){
         });
         ws.autoFilter={from:{row:1,column:1},to:{row:1,column:columns.length}};
       }
-      sheet("Requests",["number","name","quantity","unit","purpose","required","status","decision","rfq","orderNumber"],data.requests);
-      sheet("Quotations",["rfq","name","reference","rate","tax","total","currency","delivery","selected"],
+      sheet("Requests",["number","name","quantity","unit","purpose","required","status","requester","reviewer","decision","rfq","orderNumber","awardReason"],data.requests);
+      sheet("Quotations",["rfq","name","reference","rate","tax","total","currency","premium","delivery","late","selected"],
         data.quotes.map(q=>({...q,rfq:data.requests.find(r=>r.id===q.request)?.rfq,currency:data.currency})));
-      sheet("Open general lines",["number","vendor","name","unit","quantity","available","rate","currency"],data.lines);
+      sheet("Open general lines",["number","vendor","name","unit","quantity","available","expected","rate","currency"],data.lines);
       sheet("Receipts",["number","grn","date","vendor","name","location","unit","received","net","amount","currency","invoiced"],data.receipts);
       sheet("Returns",["number","grn","date","quantity","reason"],data.returns as object[]);
-      if(allow(auth,"invoice")||allow(auth,"pay"))sheet("Invoices",["reference","grn","name","amount","balance","currency","due"],data.invoices);
-      if(allow(auth,"pay"))sheet("Payments",["reference","invoice","date","amount","currency"],data.payments as object[]);
+      if(allow(auth,"invoice")||allow(auth,"pay"))sheet("Invoices",["reference","orderNumber","grn","name","amount","paid","balance","currency","due","bucket"],data.invoices);
+      if(allow(auth,"pay"))sheet("Payments",["reference","invoice","name","date","amount","currency"],data.payments as object[]);
       const bytes=await book.xlsx.writeBuffer();
       await db.auditLog.create({data:{companyId:auth.companyId,actorUserId:auth.userId,action:"procurement.export",entityType:"Procurement"}});
       res.attachment("Procurement-"+data.today+".xlsx").send(Buffer.from(bytes));
@@ -269,7 +311,7 @@ export function procurement(db:PrismaClient,createPO:Order){
         const output=await execute(tx,a,v,createPO);
         await tx.$executeRaw`INSERT INTO procurement_actions(company_id,request_key,actor,payload,result)
           VALUES(${companyId}::uuid,${key}::uuid,${actorUserId}::uuid,${payload},${JSON.stringify(output)}::jsonb)`;
-        await tx.auditLog.create({data:{companyId,actorUserId,action:"procurement."+v.action,entityType:"Procurement",entityId:output.id,details:{number:output.number,key}}});
+        await tx.auditLog.create({data:{companyId,actorUserId,action:"procurement."+v.action,entityType:"Procurement",entityId:output.id,details:{number:output.number,key,...(v.action==="award"?{quoteId:v.id,reason:v.reason||""}:{})}}});
         return output;
       },{timeout:20000});
       res.json(result);

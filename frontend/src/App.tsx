@@ -2,6 +2,7 @@ import {Inventory} from "./components/Inventory";
 import {Buying} from "./components/Buying";
 import {MasterDirectory} from "./components/MasterDirectory";
 import {Overview} from "./components/Overview";
+import {MasterDetails} from "./components/MasterDetails";
 import {ModuleConfiguration} from "./components/ModuleConfiguration";
 import {Navigate,useLocation,useNavigate,useBlocker} from "react-router-dom";
 import {resolve,url,visible,type Access} from "./navigation/registry";
@@ -38,7 +39,7 @@ import { LoginPage } from "./components/LoginPage";
 
 
 type Preset={id:string;code:string;name:string;value:number};
-type Item = { categoryId:string|null; id: string; code: string; name: string; type: string; unit: string; stock: number; minimumStock: number };
+type Item = { sellingPrice:string; categoryId:string|null; id: string; code: string; name: string; type: string; unit: string; stock: number; minimumStock: number };
 type UnitOption = { code: string; name: string };
 type PurchaseItem = { id: string; code: string; name: string; unit: string };
 type SupplierSiteOption = { id: string; siteCode: string; siteName: string; isPrimary: boolean };
@@ -148,11 +149,15 @@ export default function App() {
         }
       }catch{/* Keep the current screen during transient network failures. */}
     };
+    const channel=typeof BroadcastChannel==="undefined"?null:new BroadcastChannel("smartbiz-access");
+    if(channel)channel.onmessage=event=>{if(event.data==="refresh")void update()};
     window.addEventListener("focus",update);
     const timer=window.setInterval(update,60000);
-    return ()=>{alive=false;window.clearInterval(timer);window.removeEventListener("focus",update)};
+    return ()=>{alive=false;channel?.close();window.clearInterval(timer);window.removeEventListener("focus",update)};
   },[session]);
   const [ready,markReady]=useState("");
+  const [directoryQuery,searchDirectory]=useState("");
+  useEffect(()=>searchDirectory(""),[location.pathname]);
   const [items, setItems] = useState<Item[]>([]);
   const [categories,setCategories]=useState<{id:string;name:string}[]>([]);
   const [taxes,setTaxes]=useState<Preset[]>([]),[terms,setTerms]=useState<Preset[]>([]);
@@ -267,7 +272,7 @@ export default function App() {
     }
   };
 
-  const loadSales = async () => {
+  const loadSales = async (active=()=>true) => {
     setSalesError("");
     try {
       const [ordersResponse, optionsResponse] = await Promise.all([api("/sales"), api("/sales/options")]);
@@ -275,6 +280,10 @@ export default function App() {
       const optionsData = await optionsResponse.json();
       if (!ordersResponse.ok) throw new Error(ordersData.error ?? "Could not load sales orders.");
       if (!optionsResponse.ok) throw new Error(optionsData.error ?? "Could not load sales order options.");
+      if(!active())return;
+      const first:SalesItem|undefined=optionsData.items[0];
+      if(page==="New Sales Order"&&first)setSalesLines(rows=>rows.map((line,i)=>
+        i===0&&!line.itemId&&line.rate==="0"?{...line,itemId:first.id,rate:String(first.sellingPrice)}:line));
       setSalesOrders(ordersData as SalesOrder[]);
       setTaxes(optionsData.taxes||[]);
       setSalesItems(optionsData.items as SalesItem[]);
@@ -318,7 +327,7 @@ export default function App() {
     if (route?.screen.key==="suppliers") void loadSuppliers();
     if (route?.screen.key==="customers") void loadCustomers();
     if (route?.screen.key==="po"){void loadPurchases();if(id)void loadPO(id,()=>active)}
-    if (route?.screen.key==="so"){void loadSales();if(id)void loadSO(id,()=>active)}
+    if (route?.screen.key==="so"){void loadSales(()=>active);if(id)void loadSO(id,()=>active)}
     if(page==="New Item")startItem();
     if(page==="New Purchase Order")startPurchaseOrder();
     if(page==="New Sales Order")startSalesOrder();
@@ -454,7 +463,7 @@ export default function App() {
   const startSalesOrder = () => {
     setEditingSalesId(null);
     setSalesForm({ number: "", date: localDate(), status: "DRAFT", customerId: "new", newCustomerName: "", notes: "" });
-    setSalesLines([{ itemId: salesItems[0]?.id ?? "", quantity: "1", rate: String(salesItems[0]?.sellingPrice ?? 0), taxPercent: "0" }]);
+    setSalesLines([{ itemId: "", quantity: "1", rate: "0", taxPercent: "0" }]);
     setSalesError("");
 
   };
@@ -650,15 +659,29 @@ export default function App() {
   if (!session) return <LoginPage identifier={loginIdentifier} password={loginPassword} error={loginError} busy={loginBusy} onSubmit={signIn} onIdentifierChange={setLoginIdentifier} onPasswordChange={setLoginPassword} />;
 
   if(route?.redirect)return <Navigate replace to={route.redirect+location.search+location.hash}/>;
+  const query=directoryQuery.toLowerCase().trim();
+  const matches=(...values:(string|null|undefined)[])=>!query||values.some(v=>v?.toLowerCase().includes(query));
+  const partnerMatches=(r:SupplierRecord)=>matches(r.name,r.contactPerson,r.email,r.phone,r.gstin,
+    ...r.sites.flatMap(s=>[s.siteCode,s.siteName,s.city,s.state]));
+  const filteredItems=page==="Items"?items.filter(i=>matches(i.code,i.name,i.type,i.unit,
+    categories.find(c=>c.id===i.categoryId)?.name||"Unclassified")):[];
+  const filteredSuppliers=page==="Suppliers"?supplierRecords.filter(partnerMatches):[];
+  const filteredCustomers=page==="Customers"?customerRecords.filter(partnerMatches):[];
+  const directorySearch=(n:number)=><Stack direction="row" alignItems="center" gap={1} mb={2}>
+    <TextField size="small" fullWidth label={page==="Items"?"Search code, name, type, unit or category":"Search name, contact, GSTIN or site"}
+      value={directoryQuery} onChange={e=>searchDirectory(e.target.value)} onKeyDown={e=>{if(e.key==="Escape")searchDirectory("")}}/>
+    {directoryQuery&&<Button onClick={()=>searchDirectory("")}>Clear</Button>}
+    <Typography variant="caption" noWrap role="status">{n} results</Typography>
+  </Stack>;
   const screens=visible(session).flatMap(g=>g.children);
   const activities=(dashboardSummary?.recentActivity||[]).filter(a=>a.kind!=="Production order");
   const waiting=route?.id&&["po","so"].includes(route.screen.key)&&ready!==location.key;
-  return <AppShell session={session} screen={route?.screen} detail={page==="Reports"?"Report catalog":page!==route?.screen.page?heading:route.id?"Details":undefined}
+  return <AppShell session={session} screen={route?.screen} detail={route&&page!==route.screen.page?heading:route?.id?"Details":undefined}
     notifications={[...projectAlerts.filter(()=>has("Projects:finance")),...activities]} onOpenActivity={openActivity}
     onLogout={()=>{if(!projectDirty||confirm("Discard unsaved proposal changes and sign out?")){setProjectDirty(false);void signOut()}}}>
     {!route?<Box p={3}><Typography variant="h5">Screen unavailable</Typography>Check the address or contact your administrator.</Box>:
     waiting?<Box p={3}>{(route.screen.key==="po"?purchaseError:salesError)||"Loading order..."}</Box>:
-    page==="Reports"?<Box p={3}><Typography variant="h5">Report catalog</Typography>{screens.filter(s=>s.path.startsWith("/reports/")||s.key==="purchase-reports"||s.key==="inventory-reports").map(s=><Button key={s.key} onClick={()=>navigate(s.path)}>{s.label}</Button>)}</Box>:<>
+    page==="Reports"?<Box p={3}><Typography variant="h5">Report catalog</Typography>{screens.filter(s=>s.report).map(s=><Button key={s.key} onClick={()=>navigate(s.path)}>{s.label}</Button>)}</Box>:<>
       <PageHeader title={activeOrder?.number || (page===route.screen.page?route.screen.label:heading)} status={activeOrder?.status} description={route.screen.description?route.screen.description:route.screen.tab===10?"Manage company access and review activation history.":activeOrder ? heading : headingDescription} leadingAction={pageBackAction} actions={<>
         {page === "Purchases" && has("Purchase:create") && <Button variant="contained" startIcon={<AddIcon />} onClick={()=>setPage("New Purchase Order")}>Create Purchase Order</Button>}
         {page === "Sales" && has("Sales:create") && <Button variant="contained" startIcon={<AddIcon />} onClick={()=>setPage("New Sales Order")}>Create Sales Order</Button>}
@@ -709,17 +732,21 @@ export default function App() {
       </>}
       {page==="Overview"&&<Overview key={route.screen.key} moduleKey={route.screen.entitlement!} session={session}/>}
       {page==="Settings"&&route.screen.tab===10&&<ModuleConfiguration editable={has("Settings:edit")}/>}
-      {page === "Settings" && route.screen.tab!==10 && <SettingsPage enabled={session.enabledModules||[]} admin={session.roles.some(r=>["Super Admin","Company Admin"].includes(r))} key={route.screen.key} tab={route.screen.tab!} permissions={session.permissions??[]} />}
+      {page === "Settings" && route.screen.tab!==10 && <SettingsPage enabled={session.enabledModules||[]} admin={session.moduleAdmin===true} key={route.screen.key} tab={route.screen.tab!} permissions={session.permissions??[]} />}
       {page === "Items" && <Card variant="outlined"><CardContent>
         <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}><Typography variant="h6" fontWeight={700}>Item master</Typography><Chip label="Database" size="small" color="primary" variant="outlined" /></Stack>
         {itemsError && <Alert severity="error" sx={{ mb: 2 }}>{itemsError}</Alert>}
-        <Table size="small"><TableHead><TableRow>{["Item code", "Item name", "Type", "Category", "Unit", "Stock", "Status"].map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>
-          {items.map((item) => { const low = item.minimumStock > 0 && item.stock <= item.minimumStock; return <TableRow key={item.id} hover><TableCell>{item.code}</TableCell><TableCell>{item.name}</TableCell><TableCell>{item.type}</TableCell>
+        {directorySearch(filteredItems.length)}
+        <Box sx={{overflowX:"auto"}}><Table size="small"><TableHead><TableRow>{["Item code", "Item name", "Type", "Category", "Unit", "Stock", "Minimum", "Selling price", "Status", "Actions"].map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>
+          {filteredItems.map((item) => { const low = item.minimumStock > 0 && item.stock <= item.minimumStock; return <TableRow key={item.id} hover><TableCell>{item.code}</TableCell><TableCell>{item.name}</TableCell><TableCell>{item.type}</TableCell>
             <TableCell>{has("Masters:edit")?<TextField select size="small" sx={{minWidth:140}} disabled={assigning} value={item.categoryId||""} SelectProps={{displayEmpty:true,inputProps:{"aria-label":"Category for "+item.code}}} onChange={e=>void assignCategory(item,e.target.value||null)}>
               <MenuItem value="">Unclassified</MenuItem>{categories.map(c=><MenuItem key={c.id} value={c.id}>{c.name}</MenuItem>)}
-            </TextField>:categories.find(c=>c.id===item.categoryId)?.name||"Unclassified"}</TableCell><TableCell>{item.unit}</TableCell><TableCell>{item.stock.toFixed(2)}</TableCell><TableCell><Chip size="small" color={low ? "warning" : "success"} label={low ? "Low stock" : "In stock"} /></TableCell></TableRow>; })}
-          {!itemsError && items.length === 0 && <TableRow><TableCell colSpan={7} align="center">No items yet. Add an item to get started.</TableCell></TableRow>}
-        </TableBody></Table>
+            </TextField>:categories.find(c=>c.id===item.categoryId)?.name||"Unclassified"}</TableCell><TableCell>{item.unit}</TableCell><TableCell>{item.stock.toLocaleString("en-IN",{maximumFractionDigits:3})}</TableCell>
+            <TableCell>{item.minimumStock}</TableCell><TableCell>{item.sellingPrice}</TableCell>
+            <TableCell><Chip size="small" color={item.stock<=0?"error":low?"warning":"success"} label={item.stock<=0?"Out of stock":low?"Low stock":"In stock"} /></TableCell>
+            <TableCell>{has("Masters:edit")&&<MasterDetails kind="items" record={item} reload={loadItems}/>}</TableCell></TableRow>; })}
+          {!itemsError && items.length === 0 && <TableRow><TableCell colSpan={10} align="center">No items yet. Add an item to get started.</TableCell></TableRow>}
+        </TableBody></Table></Box>
       </CardContent></Card>}
 
       {page === "New Item" && <Card variant="outlined"><CardContent>
@@ -744,33 +771,35 @@ export default function App() {
       {page === "Suppliers" && <Card variant="outlined"><CardContent>
         <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}><Typography variant="h6" fontWeight={700}>Supplier directory</Typography><Chip label={`${supplierRecords.length} suppliers`} size="small" color="primary" variant="outlined" /></Stack>
         {suppliersError && <Alert severity="error" sx={{ mb: 2 }}>{suppliersError}</Alert>}
-        <Table size="small"><TableHead><TableRow>{["Supplier", "Contact", "GSTIN", "Sites", "Opening balance", "Actions"].map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>
-          {supplierRecords.map((supplier) => <TableRow key={supplier.id} hover>
+        {directorySearch(filteredSuppliers.length)}
+        <Box sx={{overflowX:"auto"}}><Table size="small"><TableHead><TableRow>{["Supplier", "Contact", "GSTIN", "Sites", "Opening balance", "Actions"].map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>
+          {filteredSuppliers.map((supplier) => <TableRow key={supplier.id} hover>
             <TableCell><Typography fontWeight={600}>{supplier.name}</Typography><Typography variant="caption" color="text.secondary">{supplier.email ?? ""}</Typography></TableCell>
             <TableCell>{supplier.contactPerson ?? "--"}<br /><Typography variant="caption" color="text.secondary">{supplier.phone ?? ""}</Typography></TableCell>
             <TableCell>{supplier.gstin ?? "--"}</TableCell>
             <TableCell><Stack spacing={0.5}>{supplier.sites.map((site) => <Box key={site.id}><Chip size="small" variant={site.isPrimary ? "filled" : "outlined"} color={site.isPrimary ? "primary" : "default"} label={`${site.siteCode} - ${site.siteName}`} /><Typography variant="caption" display="block" color="text.secondary">{site.siteType} - {[site.city, site.state].filter(Boolean).join(", ") || "No location"}</Typography></Box>)}</Stack></TableCell>
             <TableCell>{formatMoney(supplier.openingBalance)}</TableCell>
-            <TableCell><Button size="small" startIcon={<AddIcon />} disabled={!has("Masters:create")} onClick={() => navigate(url("New Supplier Site",supplier.id))}>Add site</Button></TableCell>
+            <TableCell>{has("Masters:edit")&&<MasterDetails kind="suppliers" record={supplier} reload={loadSuppliers}/>}<Button size="small" startIcon={<AddIcon />} disabled={!has("Masters:create")} onClick={() => navigate(url("New Supplier Site",supplier.id))}>Add site</Button></TableCell>
           </TableRow>)}
           {!suppliersError && supplierRecords.length === 0 && <TableRow><TableCell colSpan={6} align="center">No suppliers yet. Add a supplier with its first site to get started.</TableCell></TableRow>}
-        </TableBody></Table>
+        </TableBody></Table></Box>
       </CardContent></Card>}
 
       {page === "Customers" && <Card variant="outlined"><CardContent>
         <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}><Typography variant="h6" fontWeight={700}>Customer directory</Typography><Chip label={`${customerRecords.length} customers`} size="small" color="primary" variant="outlined" /></Stack>
         {customersError && <Alert severity="error" sx={{ mb: 2 }}>{customersError}</Alert>}
-        <Table size="small"><TableHead><TableRow>{["Customer", "Contact", "GSTIN", "Sites", "Opening balance", "Actions"].map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>
-          {customerRecords.map((customer) => <TableRow key={customer.id} hover>
+        {directorySearch(filteredCustomers.length)}
+        <Box sx={{overflowX:"auto"}}><Table size="small"><TableHead><TableRow>{["Customer", "Contact", "GSTIN", "Sites", "Opening balance", "Actions"].map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>
+          {filteredCustomers.map((customer) => <TableRow key={customer.id} hover>
             <TableCell><Typography fontWeight={600}>{customer.name}</Typography><Typography variant="caption" color="text.secondary">{customer.email ?? ""}</Typography></TableCell>
             <TableCell>{customer.contactPerson ?? "--"}<br /><Typography variant="caption" color="text.secondary">{customer.phone ?? ""}</Typography></TableCell>
             <TableCell>{customer.gstin ?? "--"}</TableCell>
             <TableCell><Stack spacing={0.5}>{customer.sites.map((site) => <Box key={site.id}><Chip size="small" variant={site.isPrimary ? "filled" : "outlined"} color={site.isPrimary ? "primary" : "default"} label={`${site.siteCode} - ${site.siteName}`} /><Typography variant="caption" display="block" color="text.secondary">{site.siteType} - {[site.city, site.state].filter(Boolean).join(", ") || "No location"}</Typography></Box>)}</Stack></TableCell>
             <TableCell>{formatMoney(customer.openingBalance)}</TableCell>
-            <TableCell><Button size="small" startIcon={<AddIcon />} disabled={!has("Masters:create")} onClick={() => navigate(url("New Customer Site",customer.id))}>Add site</Button></TableCell>
+            <TableCell>{has("Masters:edit")&&<MasterDetails kind="customers" record={customer} reload={loadCustomers}/>}<Button size="small" startIcon={<AddIcon />} disabled={!has("Masters:create")} onClick={() => navigate(url("New Customer Site",customer.id))}>Add site</Button></TableCell>
           </TableRow>)}
           {!customersError && customerRecords.length === 0 && <TableRow><TableCell colSpan={6} align="center">No customers yet. Add a customer with its first site to get started.</TableCell></TableRow>}
-        </TableBody></Table>
+        </TableBody></Table></Box>
       </CardContent></Card>}
 
       {page === "New Customer" && <Card variant="outlined"><CardContent>

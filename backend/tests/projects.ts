@@ -168,6 +168,7 @@ async function run() {
     progress: 100,
   });
   assert.equal(progress.completion, 75);
+  assert.equal((await owner.call("/dashboard")).progress[0].completion,progress.completion);
   assert.equal(progress.tasks[0].progress, 75);
   const ms = (
     await update("milestone", {

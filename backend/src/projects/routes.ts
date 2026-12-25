@@ -447,7 +447,16 @@ export function projects(db: PrismaClient) {
           )
           SELECT p.currency,sum(l.amount)::text AS total FROM latest l JOIN projects p ON p.id=l.project_id
           WHERE p.company_id=${companyId}::uuid GROUP BY p.currency`: [];
-        return res.json({ groups, pending, inbox, funds, overdue, upcoming,overdueMilestones,costs,budgets });
+        // Use the same weighted progress as Planning, restricted to the filtered portfolio.
+        const nearest=await db.project.findMany({
+          where:{AND:[where,{status:{in:["Active","Planned","On Hold"]}}]},
+          select:{id:true,code:true,name:true,plannedEnd:true},orderBy:[{plannedEnd:"asc"},{id:"asc"}],take:5
+        });
+        const progress=await Promise.all(nearest.map(async project=>{
+          const plan=await schedule(db,{companyId,projectId:project.id},false);
+          return {...project,completion:plan.tasks.length?plan.completion:null};
+        }));
+        return res.json({ groups, pending, inbox, funds, overdue, upcoming,overdueMilestones,costs,budgets,progress });
       }
       const listing = req.path === "/proposals";
       if (listing) need("finance");

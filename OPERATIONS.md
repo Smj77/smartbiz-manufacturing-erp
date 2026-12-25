@@ -1,13 +1,13 @@
 ﻿# Operations rollout
 
-Migration 0007 adds company-scoped event records and role grants. Run the backend and frontend from the same revision. The session exposes operationsReady and hides the screens while the migration is missing. Refresh the session after deployment.
+This version requires migrations through 0008_partial_fulfillment. Migration 0007 adds company-scoped event records and role grants. Run the backend and frontend from the same revision. The session exposes operationsReady and hides the screens while the migration is missing. Refresh the session after deployment.
 
 ## What operators can do
 
 | Phase | Screen | Workflow and limits |
 | --- | --- | --- |
-| 7 | Production → Production Orders & BOM | Plan a batch with a dated order, routing notes and total component quantities. Each plan creates a BOM version. Release, issue, then finish. Backflush issues at completion. Good quantity equals planned output less rejects and wastage. Material cost uses standard cost at issue. Cancel before issue. |
-| 8 | Sales → Dispatch & Billing | Record a standalone quotation. Dispatch a confirmed order in full from one store, then return it in full or invoice it. Record partial collections against the invoice. The register shows the included tax calculated from order rates and each outstanding amount. PDF downloads cover quotations, delivery challans and internal billing summaries. |
+| 7 | Production → Production Orders & BOM | Plan a batch with a dated order, routing notes and total component quantities. Each plan creates a BOM version. Release, issue, then finish. Backflush issues at completion. Good quantity equals processed output less rejects and wastage. Material cost uses standard cost at issue. Cancel before issue. |
+| 8 | Sales → Dispatch & Billing | Record a standalone quotation. Dispatch selected quantities from one store per shipment, then return the shipment in full or invoice it. Record partial collections against the invoice. The register shows the included tax calculated from order rates and each outstanding amount. PDF downloads cover quotations, delivery challans and internal billing summaries. |
 | 9 | Quality Management → Inspections & Corrections | Record incoming, in-process and final checks by item and batch reference. Log corrective action for failed checks. Another user verifies completion. Inspections do not automatically block stock. |
 | 10 | Maintenance → Equipment & Service | Register equipment, schedule work or record a breakdown. Issue spares before recording technician and service details. |
 | 11 | Finance → Journal & Trial Balance | Post one debit and one credit for an equal amount in company currency. An expense also creates an operational expense. Account classes are fixed after first use. The trial balance, profit and loss summary and balance sheet include manual entries from this screen only. |
@@ -15,6 +15,13 @@ Migration 0007 adds company-scoped event records and role grants. Run the backen
 | 13 | Release checks | Build both applications and exercise migration, navigation, database, stock, permission, browser, document and backup tests in disposable databases. |
 
 Use a distinct reference per action within each module. Retry the same request with the same request UUID. Posting is transactional. Stock actions use untracked, unreserved quantities. A tracked balance cannot cover a shortfall. Use company base units and currency. The posting history has no edit or delete command.
+
+## Phase 14 - Partial production and dispatch
+
+- In Production, select Finish and enter the quantity processed in this run, including rejects and waste. The screen defaults to the unfinished balance. Manual issue moves the full material requirement once. Each finish consumes its share. Backflush issues only the incremental material required for that run, rounding cumulative demand to three decimal places. The last run clears the remaining demand. An order stays in progress until all units are processed.
+- In Dispatch, select a confirmed order. Each line defaults to its remaining quantity. Enter zero to skip a line. Use a new dispatch reference for each shipment. Each has its own delivery challan, stock movements and billing record. Tax and line totals are calculated from cumulative quantities to preserve order totals across shipments.
+- Each unbilled shipment can be returned once in full. Returned quantities do not reopen demand. Use a new sales order for replacements. Pre-upgrade dispatches count as complete, and their returns retain the original order reference.
+- Deploy migration 0008 and matching builds together while writes are paused. It replaces the one-dispatch index with a history index and balance view. After split shipments exist, preserve their history and use a forward fix instead of restoring the old unique index or running the old writer.
 
 ## Permissions
 
@@ -44,8 +51,8 @@ npm.cmd run test:documents
 
 ## Remaining release work
 
-- Production needs reusable routing steps, partial operations, tracked inventory and labor and overhead allocation.
-- Sales needs quote conversion, partial dispatch, credit notes and statutory invoice handling. Review applicable tax treatment before using billing data externally.
+- Production needs reusable routing steps, tracked inventory and labor and overhead allocation.
+- Sales needs quote conversion, partial shipment returns, credit notes and statutory invoice handling. Review applicable tax treatment before using billing data externally.
 - Quality needs stock holds and disposition. Maintenance needs recurring service generation.
 - Finance needs automated subledger reconciliation, period controls, GST reconciliation, consolidated financial statements and reviewed reversal workflows. A manual trial balance is insufficient for statutory accounts.
 - Reporting needs server-side pagination and load testing. Complete deployment-specific security review, backup scheduling, recovery objectives, staging acceptance and live rollout separately.

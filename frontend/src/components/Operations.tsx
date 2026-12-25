@@ -30,7 +30,12 @@ type Data = {
   canExport: boolean;
   events: Entry[];
   items: { id: string; itemCode: string; name: string }[];
-  orders: { id: string; orderNumber: string; customer: { name: string } }[];
+  orders: {
+    id: string;
+    orderNumber: string;
+    lines: { id: string; name: string; remaining: string; unit: string }[];
+    customer: { name: string };
+  }[];
   warehouses: { id: string; name: string }[];
   actions: string[];
   receivables: {
@@ -48,7 +53,7 @@ const fields: Record<string, string> = {
   Release: "parent",
   Cancel: "parent",
   Issue: "parent warehouse",
-  Finish: "parent warehouse rejects waste",
+  Finish: "parent warehouse processed rejects waste",
   Quote: "customer description amount validUntil",
   Dispatch: "order warehouse",
   Invoice: "parent",
@@ -101,6 +106,7 @@ function summary(e: Entry, d: Data) {
     .filter(
       ([k]) =>
         ![
+          "shipment",
           "snapshot",
           "company",
           "address",
@@ -134,6 +140,7 @@ function summary(e: Entry, d: Data) {
     .join(" · ");
 }
 export function Operations({ area, title }: { area: string; title: string }) {
+  const [selected, selectSource] = useState("");
   const [data, setData] = useState<Data>(),
     [action, setAction] = useState(""),
     [error, setError] = useState(""),
@@ -171,6 +178,11 @@ export function Operations({ area, title }: { area: string; title: string }) {
       reference: form.get("reference"),
     };
     for (const k of fields[action].split(" ")) body[k] = form.get(k);
+    if (action === "Dispatch")
+      body.lines = data?.orders
+        .find((o) => o.id === body.order)
+        ?.lines.map((l) => ({ line: l.id, quantity: form.get(l.id) }))
+        .filter((l) => l.quantity && Number(l.quantity) !== 0);
     if (action === "Plan")
       body.materials = Array.from({ length: count }, (_, i) => ({
         item: form.get("item" + i),
@@ -205,9 +217,16 @@ export function Operations({ area, title }: { area: string; title: string }) {
     (k) => [k, k],
   );
   const children = new Map<string, string[]>(),
-    dispatched = new Set<string>();
+    processed = new Map<string, Decimal>();
   for (const e of d.events) {
-    if (e.details.order) dispatched.add(e.details.order);
+    if (e.action === "Finish")
+      processed.set(
+        e.details.parent,
+        (processed.get(e.details.parent) ?? new Decimal(0))
+          .add(e.details.processed ?? e.details.good)
+          .add(e.details.processed ? 0 : e.details.rejects)
+          .add(e.details.processed ? 0 : e.details.waste),
+      );
     if (e.details.parent) {
       if (!children.has(e.details.parent)) children.set(e.details.parent, []);
       children.get(e.details.parent)!.push(e.action);
@@ -227,15 +246,16 @@ export function Operations({ area, title }: { area: string; title: string }) {
           .includes(query.trim().toLowerCase()),
     );
   const items = d.items.map((i) => [i.id, i.itemCode + " · " + i.name]);
+  const left = (e: Entry) =>
+    new Decimal(e.details.quantity).sub(processed.get(e.id) ?? 0);
+  const plan = d.events.find((e) => e.action === "Plan" && e.id === selected);
   const choices: Record<string, string[][]> = {
     debitClass: classes,
     creditClass: classes,
     item: items,
     product: items,
     warehouse: d.warehouses.map((w) => [w.id, w.name]),
-    order: d.orders
-      .filter((o) => !dispatched.has(o.id))
-      .map((o) => [o.id, o.orderNumber + " · " + o.customer.name]),
+    order: d.orders.map((o) => [o.id, o.orderNumber + " · " + o.customer.name]),
     stage: ["Incoming", "In process", "Final"].map((s) => [s, s]),
     result: [
       ["Pass", "Pass"],
@@ -248,8 +268,9 @@ export function Operations({ area, title }: { area: string; title: string }) {
         if (e.action === "Plan")
           return (
             !done.includes("Cancel") &&
-            !done.includes("Finish") &&
-            !done.includes(action) &&
+            left(e).gt(0) &&
+            (!done.includes("Finish") || action === "Finish") &&
+            (action === "Finish" || !done.includes(action)) &&
             (action === "Release" ||
               (action === "Cancel" && !done.includes("Issue")) ||
               (["Issue", "Finish"].includes(action) &&
@@ -274,7 +295,12 @@ export function Operations({ area, title }: { area: string; title: string }) {
       date = ["date", "start", "end", "due", "validUntil"].includes(k);
     return (
       <TextField
-        key={name}
+        key={k === "processed" ? name + selected : name}
+        onChange={
+          k === "order" || k === "parent"
+            ? (e) => selectSource(e.target.value)
+            : undefined
+        }
         fullWidth
         required
         name={name}
@@ -282,7 +308,13 @@ export function Operations({ area, title }: { area: string; title: string }) {
         select={!!options}
         type={date ? "date" : "text"}
         InputLabelProps={date ? { shrink: true } : undefined}
-        defaultValue={["rejects", "waste"].includes(k) ? "0" : ""}
+        defaultValue={
+          k === "processed" && plan
+            ? left(plan).toString()
+            : ["rejects", "waste"].includes(k)
+              ? "0"
+              : ""
+        }
         helperText={
           options && !options.length
             ? "No eligible records available"
@@ -339,6 +371,7 @@ export function Operations({ area, title }: { area: string; title: string }) {
             onClick={() => {
               setError("");
               setCount(1);
+              selectSource("");
               setRequest(crypto.randomUUID());
               setAction(a);
             }}
@@ -496,8 +529,14 @@ export function Operations({ area, title }: { area: string; title: string }) {
                 {error && <Alert severity="error">{error}</Alert>}
                 {["Dispatch", "Issue", "Finish", "Return"].includes(action) && (
                   <Alert severity="info">
-                    Posts the full batch or order using untracked stock. Returns
-                    are available before invoicing.
+                    {action === "Dispatch"
+                      ? "Enter quantities for this shipment. Set a line to zero to skip it."
+                      : action === "Finish"
+                        ? "Processed quantity includes rejects and waste. The batch stays open until all units are accounted for."
+                        : action === "Issue"
+                          ? "Manual issue sets aside the full material requirement."
+                          : "Returns reverse only the selected unbilled shipment."}{" "}
+                    Uses untracked stock.
                   </Alert>
                 )}
                 {field("reference")}
@@ -512,6 +551,23 @@ export function Operations({ area, title }: { area: string; title: string }) {
                         : label(k),
                     ),
                   )}
+                {action === "Dispatch" &&
+                  d.orders
+                    .find((o) => o.id === selected)
+                    ?.lines.map((l) => (
+                      <TextField
+                        key={l.id}
+                        name={l.id}
+                        label={l.name + " (" + l.unit + ")"}
+                        defaultValue={l.remaining}
+                        helperText={"Remaining " + l.remaining}
+                      />
+                    ))}
+                {action === "Finish" && plan && (
+                  <Typography>
+                    Remaining before posting: {left(plan).toString()}
+                  </Typography>
+                )}
                 {action === "Plan" && (
                   <>
                     <Typography>

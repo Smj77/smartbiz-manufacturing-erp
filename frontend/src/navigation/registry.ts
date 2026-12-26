@@ -78,6 +78,7 @@ export const groups=[
     inventory("reservations","Material Reservations","held allocated","Reserve material, release holds or issue reserved stock."),
     inventory("reorder","Reorder Planning","shortage replenishment","Compare usable stock across warehouses with item minimums."),
     inventory("valuation","Inventory Valuation","standard cost","Value stock at current standard cost in company currency."),
+    screen("branches","Branch Transfers","/inventory/branches","Controls",["Inventory:view","Branches:view"],{keywords:"branch warehouse permissions consolidation"}),
     inventory("inventory-reports","Inventory Reports","export excel report","Review stock, valuation and movement history.")
   ],["masters"]),
   group("production","Production","Manufacturing orders",[overview("production","Production Dashboard","Production","Production schedules, material requirements and recorded losses."),operations("production","Production Orders & BOM","Production")],["masters","inventory"]),
@@ -109,6 +110,8 @@ export const groups=[
   ]),
   group("settings","Settings and Administration","Company and access controls",[
     setting("company","Company Profile",0,{keywords:"financial year"}),
+    screen("payroll","Attendance & Payroll","/settings/payroll","Controls",["Payroll:view"],{keywords:"staff salary leave HR"}),
+    screen("workflow","Approval Inbox","/settings/workflow","Controls",["Workflow:view"],{keywords:"reminders escalation review"}),
     setting("modules","Module Configuration",10,{admin:true,keywords:"activation entitlement"}),
     setting("users","User Management",1,{admin:true}),
     setting("roles","Roles and Permissions",2,{admin:true,keywords:"rbac"}),
@@ -147,7 +150,7 @@ export function visible(access:Access, query=""){
     .map(g=>({...g,children:g.children.filter(s=>
     (!["employees","resources"].includes(s.key)||access.workforce===true)&&
     (s.page!=="OperationsReport"||access.operationsReady===true&&groups.some(source=>enabled(source.key)&&source.dependencies.every(enabled)&&source.children.some(child=>child.page==="Operations"&&child.permissions.every(has))))&&
-    (s.page!=="Operations"||access.operationsReady===true)&&
+    (!["Operations","Controls"].includes(s.page)||access.operationsReady===true)&&
     (s.page!=="Inventory"||access.inventoryReady===true)&&
     (s.page!=="Buying"||access.procurementReady===true)&&
     (s.key!=="documents"||enabled("sales")||enabled("procurement"))&&

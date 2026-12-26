@@ -2,6 +2,7 @@
 import { amounts } from "./documents/data";
 import { ledger, reconcile, reservedAccounts } from "./financeLedger";
 import { allocate } from "./documents/config";
+import { controls,controlDetails,eligibleReviewers } from "./businessControls";
 import Handlebars from "handlebars";
 import { pdf } from "./documents/render";
 import { Prisma, PrismaClient } from "@prisma/client";
@@ -19,6 +20,9 @@ import {
 } from "./stockLedger";
 
 const areas = {
+  payroll:["Payroll","Attendance","Leave","Payroll"],
+  workflow:["Workflow","Request","Review","Approve","Reject"],
+  branches:["Branches","Branch","Access"],
   production: ["Production", "Plan", "WorkCentre", "RouteStep", "JobCard", "Release", "Issue", "CompleteJob", "Finish", "Cancel","JobWork","VendorReturn","VendorUse"],
   sales: [
     "SalesFulfillment",
@@ -48,6 +52,7 @@ const areas = {
   finance: ["Journals", "Journal", "Expense","BankMatch","GstCheck","CloseYear"],
 };
 const areaKey = z.enum([
+  "payroll","workflow","branches",
   "production",
   "sales",
   "quality",
@@ -55,7 +60,7 @@ const areaKey = z.enum([
   "finance",
 ]);
 type Area = z.infer<typeof areaKey>;
-const id = z.string().uuid(),
+const id = z.string().uuid().toLowerCase(),
   date = z.string().date(),
   note = z.string().trim().min(1).max(500);
 const money = z
@@ -218,7 +223,7 @@ const command = z.discriminatedUnion("action", [
     description: note,
   }),
 ]);
-type Command = z.infer<typeof command>;
+type Command = z.infer<typeof command>|z.infer<typeof controls>;
 type Tx = Prisma.TransactionClient;
 type EventRow = {
   id: string;
@@ -231,7 +236,7 @@ export async function operationsReady(db: Tx) {
   return (
     await db.$queryRaw<
       { ok: boolean }[]
-    >`SELECT to_regclass('public.inventory_serial_first_receipt') IS NOT NULL ok`
+    >`SELECT to_regclass('public.branch_location') IS NOT NULL ok`
   )[0].ok;
 }
 async function post(tx: Tx, a: Auth, area: Area, x: Command) {
@@ -246,6 +251,14 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
     return;
   }
   const extra: Record<string, string> = {};
+  if(x.action==="Attendance"||x.action==="Leave"||x.action==="Payroll"||
+    x.action==="Request"||x.action==="Review"||x.action==="Approve"||x.action==="Reject"||
+    x.action==="Branch"||x.action==="Access"){
+    const details={...x,...await controlDetails(tx,a,x,area)};
+    await tx.$executeRaw`INSERT INTO operating_events(id,request_hash,company_id,area,action,reference,details,actor,created_at)
+      VALUES(${x.request}::uuid,${sha256(JSON.stringify(x))},${c}::uuid,${area},${x.action},${x.reference},${JSON.stringify(details)}::jsonb,${a.userId}::uuid,clock_timestamp())`;
+    return;
+  }
   if(["CreditLimit","CreditNote","CloseYear"].includes(x.action))
     check(a.moduleAdmin,"Company administration required.",403);
   if(x.action==="Journal"||x.action==="Expense"){
@@ -1016,18 +1029,21 @@ export function operations(db: PrismaClient) {
         companyId = a.companyId;
       const area = areaKey.parse(req.params.area);
       const [grant, ...actions] = areas[area];
+      const special=["payroll","workflow","branches"].includes(area);
+      const moduleKey=area==="branches"?"inventory":special?"settings":area;
       check(
         (area !== "sales" || a.permissions.has("Sales:view")) &&
-          a.enabledModules.includes(area) &&
+          (area !== "branches" || a.permissions.has("Inventory:view")) &&
+          a.enabledModules.includes(moduleKey) &&
           a.permissions.has(grant + ":view"),
         "Access denied.",
         403,
       );
-      check(await operationsReady(db), "Install migration 0010 first.", 503);
+      check(await operationsReady(db), "Install migration 0011 first.", 503);
       const canPost = a.permissions.has(grant + ":create");
       if (req.method === "GET") {
         const events =
-          await db.$queryRaw`SELECT e.id,e.action,e.reference,e.details,e.created_at AS date,u.full_name AS actor FROM operating_events e JOIN users u ON u.id=e.actor WHERE e.company_id=${companyId}::uuid AND area=${area} ORDER BY e.created_at DESC,e.id`;
+          await db.$queryRaw`SELECT e.id,e.action,e.reference,e.details,e.created_at AS date,u.full_name AS actor,(e.actor=${a.userId}::uuid) AS mine FROM operating_events e JOIN users u ON u.id=e.actor WHERE e.company_id=${companyId}::uuid AND area=${area} ORDER BY e.created_at DESC,e.id`;
         const items = ["production", "quality", "maintenance","sales"].includes(area)
           ? await db.item.findMany({
               where: { companyId, isActive: true },
@@ -1044,7 +1060,7 @@ export function operations(db: PrismaClient) {
             ? await db.$queryRaw`SELECT p.item_id item,p.warehouse_id warehouse,p.lot_code lot,p.serial_code serial,p.expiry::text expiry,p.available::text available,i.name,i.item_code code,u.code unit,w.name location FROM inventory_positions p JOIN items i ON i.id=p.item_id JOIN units u ON u.id=i.unit_id JOIN warehouses w ON w.id=p.warehouse_id WHERE p.company_id=${companyId}::uuid AND i.is_active AND p.available>0 ORDER BY i.name,w.name,p.lot_code,p.serial_code`
             : [];
         const warehouses =
-          ["production", "sales", "maintenance", "quality"].includes(area) &&
+          ["production", "sales", "maintenance", "quality","branches"].includes(area) &&
           a.permissions.has("Inventory:view") &&
           a.enabledModules.includes("inventory")
             ? await db.warehouse.findMany({
@@ -1089,6 +1105,16 @@ export function operations(db: PrismaClient) {
         const directory={where:{companyId,isActive:true},select:{id:true,name:true}};
         const suppliers=area==="production"&&inventoryAccess?await db.supplier.findMany(directory):[];
         const customers=area==="sales"?await db.customer.findMany(directory):[];
+        const staff=area==="payroll"?await db.$queryRaw`SELECT id,code,name FROM employees WHERE company_id=${companyId}::uuid AND active ORDER BY name`:[];
+        const people=["workflow","branches"].includes(area)?await db.user.findMany({
+          where:area==="workflow"?eligibleReviewers(companyId):{companyId,isActive:true},select:{id:true,fullName:true},orderBy:{fullName:"asc"}}):[];
+        const consolidated=area==="branches"?await db.$queryRaw`SELECT i.item_code code,i.name,u.code unit,
+          sum(p.on_hand)::text total,jsonb_object_agg(p.location,p.qty) locations FROM
+          (SELECT b.reference location,b.company_id,s.item_id,sum(s.on_hand) qty,sum(s.on_hand) on_hand
+           FROM operating_events b JOIN inventory_positions s ON s.company_id=b.company_id AND s.warehouse_id::text=b.details->>'warehouse'
+           WHERE b.area='branches' AND b.action='Branch' AND b.company_id=${companyId}::uuid GROUP BY b.reference,b.company_id,s.item_id) p
+           JOIN items i ON i.company_id=p.company_id AND i.id=p.item_id JOIN units u ON u.id=i.unit_id
+           GROUP BY i.item_code,i.name,u.code ORDER BY i.item_code`:[];
         const company = await db.company.findUniqueOrThrow({
           where: { id: companyId },
         });
@@ -1102,9 +1128,11 @@ export function operations(db: PrismaClient) {
           positions,
           requirements,
           customers,suppliers,receipts:book?.receipts??[],through:book?.through,
+          staff,people,consolidated,viewer:a.userId,today:await businessDate(db,companyId),admin:a.moduleAdmin,
           actions: canPost
             ? actions.filter(
                 (action) =>
+                  (!special||["Attendance","Leave","Request"].includes(action)||a.permissions.has(grant+":approve")) &&
                   (!["CreditNote","CreditLimit","CloseYear"].includes(action)||a.moduleAdmin) &&
                   (action!=="ConvertQuote"||a.permissions.has("Sales:create")) &&
                   (!["JobWork","VendorUse","VendorReturn"].includes(action)||inventoryAccess) &&
@@ -1120,7 +1148,7 @@ export function operations(db: PrismaClient) {
         });
       }
       check(req.method === "POST" && canPost, "Posting denied.", 403);
-      const x = command.parse(req.body);
+      const x = special?controls.parse(req.body):command.parse(req.body);
       check(actions.includes(x.action), "Invalid action.");
       await db.$transaction((tx) => post(tx, a, area, x), { timeout: 15000 });
       res.json({ id: x.request });

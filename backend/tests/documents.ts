@@ -834,6 +834,76 @@ async function test() {
     const serviceData=await (await req("operations/maintenance","GET")).json();
     assert(serviceData.events.some((e:any)=>e.action==="Schedule"&&e.details.interval==="7"&&e.details.due>today));
     console.log("CRM, credit, ledger, reconciliation, close, vendor stock and recurring service passed");
+    for(const name of ["Payroll","Workflow","Branches"]){
+      await req("operations/"+name.toLowerCase(),"GET",{},403);
+      for(const action of ["view","create","approve"])await grant(name,action);
+    }
+    const dayEntry={employee:employeeId,date:"2023-01-02"};
+    await op("payroll","Attendance",dayEntry);
+    await op("payroll","Leave",{...dayEntry,paid:"Paid",description:"Conflict"},409);
+    await op("payroll","Leave",{...dayEntry,date:"2023-01-03",paid:"Paid",description:"Annual leave"});
+    const pay={employee:employeeId,month:"2023-01",dailyRate:"100",allowance:"15",deduction:"5"};
+    await op("payroll","Payroll",pay);
+    await op("payroll","Payroll",pay,409);
+    await op("payroll","Attendance",{...dayEntry,date:"2023-01-04"},409);
+    const payData=await (await req("operations/payroll","GET")).json();
+    assert.equal(payData.events.find((r:any)=>r.action==="Payroll").details.net,"210.00");
+    const finalUser=await db.user.create({data:{companyId,fullName:"Final approver",email:"final@example.invalid",passwordHash:"disabled"}});
+    await db.userRole.create({data:{companyId,userId:finalUser.id,roleId:role.id}});
+    const finalToken=randomUUID();
+    await db.authSession.create({data:{companyId,userId:finalUser.id,tokenHash:sha256(finalToken),expiresAt:new Date(Date.now()+600000)}});
+    const approval=await op("workflow","Request",{reviewer:reviewer.id,approver:finalUser.id,description:"New tooling",due:today});
+    const decideStage=async(action:string,cookie:string,status:number)=>{
+      const request=randomUUID();
+      await req("operations/workflow","POST",{action,request,reference:request,parent:approval,description:"Reviewed"},status,cookie);
+    };
+    await decideStage("Approve",finalToken,409);
+    await decideStage("Review",token,403);
+    await decideStage("Review",reviewerToken,200);
+    await decideStage("Approve",reviewerToken,403);
+    await decideStage("Approve",finalToken,200);
+    await decideStage("Reject",finalToken,409);
+    const branchA=await op("branches","Branch",{warehouse:wh,description:"Plant"});
+    const branchB=await op("branches","Branch",{warehouse:otherStore,description:"Depot"});
+    const shipmentMove={...loc,quantity:"1",destination:otherStore};
+    await move("transfer",shipmentMove,403);
+    await move("transfer",{...shipmentMove,warehouse:wh.toUpperCase(),destination:otherStore.toUpperCase()},403);
+    for(const parent of [branchA,branchB]) await op("branches","Access",{parent,member:user.id,access:"Grant"});
+    await move("transfer",shipmentMove);
+    await op("branches","Access",{parent:branchA,member:user.id,access:"Revoke"});
+    await move("transfer",shipmentMove,403);
+    const branchData=await (await req("operations/branches","GET")).json();
+    assert(branchData.consolidated.some((r:any)=>r.code==="B01"&&Object.keys(r.locations).length===2));
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(url+"/inventory/ledger");
+    const scan=page.getByLabel("Scan or enter lot or serial");
+    await scan.fill("RAW-17");
+    await page.getByText(/Linked movements across warehouses/).waitFor({timeout:5000});
+    await page.locator("strong").filter({hasText:"UNIT-17"}).first().waitFor({timeout:5000});
+    await scan.fill("UNIT-17");
+    await page.getByRole("combobox",{name:/Trace/}).click();
+    await page.getByRole("option",{name:"Back to materials"}).click();
+    await page.locator("strong").filter({hasText:"RAW-17"}).first().waitFor({timeout:5000});
+    for(const path of ["settings/payroll","settings/workflow","inventory/branches"]){
+      await page.goto(url+"/"+path);
+      await page.getByText(/^Activity/).last().waitFor({timeout:8000});
+    }
+    await page.goto(url+"/finance/operations");
+    await page.getByRole("button",{name:"Match bank receipt"}).click();
+    await page.locator('input[type=file][accept=".ofx,.xml"]').setInputFiles({name:"test.ofx",mimeType:"application/xml",
+      buffer:Buffer.from("<OFX><STMTTRN><TRNAMT>10.00</TRNAMT><DTPOSTED>20251002</DTPOSTED><FITID>BANK-26</FITID></STMTTRN></OFX>")});
+    await page.getByRole("combobox",{name:/Statement credit/}).click();
+    await page.getByRole("option").filter({hasText:"BANK-26"}).click();
+    assert.equal(await page.getByLabel(/Unique reference/).inputValue(),"BANK-26");
+    console.log("Payroll, two-stage approvals, transfer rights, consolidation, mobile routes and OFX passed");
+    const timings:number[]=[];
+    for(let batch=0;batch<5;batch++)await Promise.all(Array.from({length:6},async()=>{
+      const start=performance.now();
+      const summary=await (await req("operations/summary","GET")).json();
+      assert(summary.indicators["Production yield"]);
+      timings.push(performance.now()-start);
+    }));
+    console.log("30 fixture summary reads, concurrency 6, p95 ms",Math.ceil(timings.sort((a,b)=>a-b)[28]));
     console.log("Operations workflow, stock, balances, access and browser checks passed");
     await page.screenshot({ path: join(tmpdir(), "smartbiz-order-test.png") });
   } finally {

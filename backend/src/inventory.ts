@@ -7,10 +7,11 @@ import {stock,inventoryReady,lockPosition,position,plain,tracking,businessDate,t
 import {sha256} from "./security";
 import {Problem,check} from "./projects/business";
 import type {Auth} from "./projects/ledger";
+import {transferAccess} from "./businessControls";
 
 type Tx=Prisma.TransactionClient;
 const D=Prisma.Decimal;
-const id=z.string().uuid();
+const id=z.string().uuid().toLowerCase();
 const decimal=z.string().regex(/^\d{1,12}(\.\d{1,3})?$/);
 const qty=decimal.refine(x=>new D(x).gt(0),"Positive quantity required");
 const price=z.string().regex(/^\d{1,12}(\.\d{1,4})?$/);
@@ -72,6 +73,10 @@ async function execute(tx:Tx,a:Auth,v:Command,key:string,reason:string,payload:s
     await tx.item.update({where:{companyId:c,id:item},data:{standardCost:cost}});
   }else{
     check(warehouse&&await tx.warehouse.findFirst({where:{companyId:c,id:warehouse}}),"Invalid warehouse.");
+    if(v.action==="transfer"){
+      const [migration]=await tx.$queryRaw<{ok:boolean}[]>`SELECT to_regclass('public.branch_location') IS NOT NULL ok`;
+      if(migration.ok)await transferAccess(tx,a,warehouse,v.destination);
+    }
     check(!t.expiry||t.lot,"An expiry date requires a lot.");
     await lockPosition(tx,c,item,warehouse);
     const current=await position(tx,c,item,warehouse,t);

@@ -2,7 +2,7 @@
 
 The approved priority sequence is 15, 16, 17, 18 and 22. The remaining phases follow as capacity allows. A merged change still needs migration and deployment before it is available to operators.
 
-Phases 15–20, 22 and 24 have application workflows through migration `0010_serial_returns`. See Operations for scope and limitations.
+Phases 15–26 have application workflows through migration `0011_business_controls`. See [Operations](OPERATIONS.md) for the exact scope, access boundaries and limitations. Phase 27 has local checks and backup tooling. Deployment-specific review, representative load testing, scheduled backups, a staging recovery rehearsal and release approval are still pending.
 
 | Phase | Scope | Acceptance target |
 | --- | --- | --- |

@@ -47,6 +47,8 @@ else {
       sql(require("fs").readFileSync("prisma/migrations/0009_quality/migration.sql","utf8"));
     if(!run("psql",["-XAt","-c","SELECT to_regclass('public.inventory_serial_first_receipt')"]).trim())
       sql(require("fs").readFileSync("prisma/migrations/0010_serial_returns/migration.sql","utf8"));
+    if(!run("psql",["-XAt","-c","SELECT to_regclass('public.branch_location')"]).trim())
+      sql(require("fs").readFileSync("prisma/migrations/0011_business_controls/migration.sql","utf8"));
     // A schema-only clone has no sequence kinds when Procurement is already deployed.
     sql("INSERT INTO document_types(code,title) VALUES ('PR','Purchase requisition'),('RFQ','Request for quotation'),('GRN','Goods receipt'),('PRT','Purchase return') ON CONFLICT DO NOTHING");
     migrate();
@@ -60,10 +62,15 @@ else {
       });
       // Round-trip only the disposable fixture database, never the configured database.
       const restored = test + "_restored";
-      const backup = run("pg_dump", ["--no-owner","--no-acl"], undefined, test);
+      const fs = require("node:fs");
+      const directory=fs.mkdtempSync(require("node:path").join(require("node:os").tmpdir(),"smartbiz-fixture-"));
+      const backup=require("../scripts/backup.cjs")(directory,{
+        ...process.env, PGHOST:url.hostname,PGPORT:url.port||"5432",PGDATABASE:test,
+        PGUSER:decodeURIComponent(url.username),PGPASSWORD:decodeURIComponent(url.password)
+      });
       run("createdb", [restored], undefined, source);
       try {
-        sql(backup, restored);
+        run("pg_restore",["--exit-on-error","--no-owner","--no-acl","-d",restored,backup],undefined,restored);
         const fingerprint = "SELECT count(*),md5(string_agg(row_to_json(e)::text,',' ORDER BY id)) FROM operating_events e";
         const expected=run("psql",["-XAt","-c",fingerprint]);
         if(!Number(expected.split("|")[0])||expected!==run("psql",["-XAt","-c",fingerprint],undefined,restored))
@@ -71,6 +78,8 @@ else {
         console.log("Fixture backup and restore verification passed");
       } finally {
         run("dropdb", ["--force",restored], undefined, source);
+        fs.unlinkSync(backup);
+        fs.rmdirSync(directory);
       }
     }
   } catch (e) {

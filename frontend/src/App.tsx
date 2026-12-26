@@ -726,6 +726,7 @@ export default function App() {
       </>}
       {page==="Project Management"&&session.permissions?.includes("Projects:view")&&<ProjectModule openPO={editPurchaseOrder} key={location.pathname} linked={route.id} screen={route.screen} permissions={session.permissions} onDirty={setProjectDirty}/>}
       {page==="OperationsReport"&&<OperationsReport/>}
+      {page==="Controls"&&<Operations key={route.screen.key} area={route.screen.key} title={route.screen.label}/>}
       {page==="Operations"&&<Operations key={route.screen.key} area={route.screen.parentKey} title={route.screen.label}/>}
       {page==="Inventory"&&<Inventory key={route.screen.key} section={route.screen.key} session={session}/>}
       {page==="Buying"&&<Buying tracking={!!session.inventoryReady} key={route.screen.key} section={route.screen.key}/>}

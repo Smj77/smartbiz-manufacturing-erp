@@ -1,6 +1,6 @@
 ﻿# Operations rollout
 
-This version requires migrations through 0010_serial_returns. Migration 0007 adds company-scoped event records and role grants. Run the backend and frontend from the same revision. The session exposes operationsReady and hides the screens while the migration is missing. Refresh the session after deployment.
+This version requires migrations through 0011_business_controls. Migration 0007 adds company-scoped event records and role grants. Run the backend and frontend from the same revision. The session exposes operationsReady and hides the screens while the migration is missing. Refresh the session after deployment.
 
 ## What operators can do
 
@@ -14,7 +14,7 @@ This version requires migrations through 0010_serial_returns. Migration 0007 add
 | 12 | Reports → Operations Summary | Review all-time counts, open work, invoice totals and unpaid amounts for authorized modules. Open a source screen to search activity, filter by UTC posting date and download filtered CSV. |
 | 13 | Release checks | Build both applications and exercise migration, navigation, database, stock, permission, browser, document and backup tests in disposable databases. |
 
-Use a distinct reference per action within each module. Retry the same request with the same request UUID. Posting is transactional. Stock actions use untracked, unreserved quantities. A tracked balance cannot cover a shortfall. Use company base units and currency. The posting history has no edit or delete command.
+Use a distinct reference per action within each module. Retry the same request with the same request UUID. Posting is transactional. Stock actions default to untracked, unreserved quantities. Explicit tracking is available as described below. Use company base units and currency. The posting history has no edit or delete command.
 
 ## Phase 14 - Partial production and dispatch
 
@@ -58,6 +58,22 @@ In Inventory ledger, Lots or Serials, scan with a keyboard scanner or enter an e
 - On equipment schedules, enter a repeat interval in days. Completing service generates the next due date from the last scheduled date. Record downtime in minutes. Search by equipment reference for history.
 - In Production, Job work sends one material to an active supplier. Vendor consumption records usage and Vendor return restores unused material at issue cost. The outstanding balance must reach zero to reconcile the order. Record finished goods receipts separately.
 
+## Payroll, approvals and branches
+
+Migration 0011 assigns Payroll, Workflow and Branches view, create and approve to existing built-in Company Admin and Super Admin roles. Review these assignments before deploying, particularly access to employee records and salaries. Provision new companies explicitly. All three screens use the same company scope as the signed-in session.
+
+| Screen | Operator workflow | Access and limits |
+| --- | --- | --- |
+| Settings → Attendance & Payroll | Use active records from Employee Master. Record one full day of attendance or leave per employee and date. Finalize a past calendar month using paid days × daily rate + allowance − deduction. | Payroll view covers the entire company. Creation requires create. Finalizing also requires approve. Verify inputs before posting because it locks the month for that employee. No statutory deductions, payment instructions or payroll journals are generated. |
+| Settings → Approval Inbox | Create a request with two other users. The reviewer acts first, then the approver. Either may reject at their stage. Due and overdue reminders appear on inbox load. Overdue tasks can be handled by an independent built-in administrator with workflow permissions. | All Workflow viewers see company requests. Choose reviewers with view, create and approve. The inbox records decisions on standalone requests. It does not send email or change other modules' approval rules. |
+| Inventory → Branch Transfers | Register a warehouse with a unique branch reference. Grant each operator transfer rights at both endpoints. Use Inventory transfers for actual stock movements. View totals and quantities by registered location on the branch screen. | Registering and granting require Branches view, create, approve and Inventory view. Transfers require the existing Inventory permissions plus an explicit grant at each registered endpoint. The restriction covers transfers only. Warehouse visibility and other operations retain company-wide permissions. |
+
+## Management reporting and integration
+
+Operations Summary shows authorized yield, recorded downtime and open-period net income. Production yield divides good output by total processed output. Treat income as provisional while cost postings are incomplete.
+
+Use Scan photo on Inventory ledger in a browser with BarcodeDetector support. Photos are processed on the device. Use a keyboard scanner or manual entry otherwise. In Match bank receipt, choose an OFX 2 XML file under 2 MB. The browser lists positive entries with a transaction ID of up to 40 characters. Select a single credit, confirm the date, account, currency and amount against the bank statement, then select a collection. Only the selected form values are submitted. No automatic bank connection is configured.
+
 ## Permissions
 
 Migration 0007 assigns view, create and export for Production, SalesFulfillment, Quality, Maintenance and Journals to existing built-in Company Admin and Super Admin roles, plus Production approve. Review those grants before rollout. New tenants need corresponding grants provisioned. Check SMARTBIZ_MODULE_ENTITLEMENTS if configured.
@@ -82,7 +98,18 @@ npm.cmd run test:documents
 ```
 
 3. In staging, from backend, check migration history with `npx prisma migrate status`. Apply pending migrations with `npx prisma migrate deploy`. Verify the history, deploy matching builds and sign in again. Confirm role isolation, a complete test batch and a sales return before live use.
-4. If rollout fails, stop new postings, preserve the event history and revert the application builds. Keep the additive tables for reconciliation. Restore the pre-release database only after accounting for intervening transactions.
+4. If rollout fails, stop postings and preserve event history. Earlier writers do not enforce branch controls or fiscal locks. Use a compatible forward fix once new postings exist. Restore only after accounting for intervening transactions.
+
+## Backup job and acceptance checks
+
+The checked-in backup scripts are independent of the Settings preference screen. No scheduler is activated by deploying a build.
+
+1. Configure a restricted Windows service account with PostgreSQL client tools and Node on PATH. Set PGHOST, PGPORT, PGDATABASE and PGUSER in its environment and provide a protected libpq password file. Use a protected local directory with sufficient capacity. Limit access to operators responsible for recovery.
+2. Run `node backend/scripts/backup.cjs "<absolute backup directory>"` under that account. It creates a unique custom-format archive, checks its contents list and renames the partial file. A readable archive list alone does not establish recoverability.
+3. After verifying the account and target, register the local daily task with `backend/scripts/schedule-backup.ps1 -Directory "<absolute backup directory>" -ServiceAccount "<account>" -At "02:00"`. Choose the time to meet recovery objectives. This uses a limited S4U task for local resources. Verify the environment and run history under that identity before relying on it.
+4. Set retention, encryption, off-host replication and failure monitoring for the deployment. Back up application assets, credentials and database roles separately. The script does not delete older archives.
+5. Restore to a new isolated database with `pg_restore --exit-on-error --no-owner --no-acl -d <empty-test-database> <archive>`. Compare tenant counts, stock balances, event history and supporting files. Measure recovery time. The automated fixture test compares the complete operations history.
+6. Record staging results and approval from the responsible release owner before activating live writes. Review authentication, secure cookies, permitted origins, company roles, backup access and logs in that environment. Exercise realistic volumes and peak concurrency. The automated 30-request summary check uses six concurrent readers and a small local fixture.
 
 ## Remaining release work
 

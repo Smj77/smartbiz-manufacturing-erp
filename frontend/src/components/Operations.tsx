@@ -23,9 +23,15 @@ type Entry = {
   action: string;
   date: string;
   actor: string;
+  mine:boolean;
   details: Record<string, string>;
 };
 type Data = {
+  staff:{id:string;code:string;name:string}[];
+  people:{id:string;fullName:string}[];
+  consolidated:{code:string;name:string;unit:string;total:string;locations:Record<string,number>}[];
+  viewer:string;today:string;
+  admin:boolean;
   customers:{id:string;name:string}[];
   suppliers:{id:string;name:string}[];
   receipts:{id:string;reference:string;amount:string;day:string}[];
@@ -66,6 +72,11 @@ type Data = {
   currency: string;
 };
 const fields: Record<string, string> = {
+  Attendance:"employee date",Leave:"employee date paid description",
+  Payroll:"employee month dailyRate allowance deduction",
+  Request:"description due reviewer approver",Review:"parent description",
+  Approve:"parent description",Reject:"parent description",
+  Branch:"warehouse description",Access:"parent member access",
   JobWork:"supplier item warehouse quantity due description",
   VendorReturn:"parent quantity description",
   VendorUse:"parent quantity description",
@@ -104,6 +115,7 @@ const fields: Record<string, string> = {
   Expense: "date category credit creditClass amount description",
 };
 const sources: Record<string, string[]> = {
+  Access:["Branch"],Review:["Request"],Approve:["Request"],Reject:["Request"],
   VendorReturn:["JobWork"],VendorUse:["JobWork"],ConvertQuote:["Quote"],CreditNote:["Invoice"],
   RouteStep: ["WorkCentre"],
   JobCard: ["Plan"],
@@ -124,12 +136,13 @@ const sources: Record<string, string[]> = {
   Service: ["Schedule", "Breakdown"],
 };
 const labels: Record<string, string> = {
+  dailyRate:"Daily rate",reviewer:"First reviewer",approver:"Final approver",paid:"Leave type",
   JobWork:"Job work",VendorUse:"Vendor consumption",VendorReturn:"Vendor return",
   CreditLimit:"Credit limit",CreditNote:"Credit note",ConvertQuote:"Convert quote",
   BankMatch:"Match bank receipt",GstCheck:"Reconcile GST",CloseYear:"Close year",
   customerId:"Customer",taxPercent:"Tax %",statementAmount:"Statement amount",
   interval:"Repeat every (days, optional)",downtime:"Downtime (minutes, optional)",
-  declared:"Declared output GST",month:"Tax month (YYYY-MM)",lead:"Lead (optional)",
+  declared:"Declared output GST",month:"Month (YYYY-MM)",lead:"Lead (optional)",
   WorkCentre: "Work centre",
   RouteStep: "Route step",
   JobCard: "Job card",
@@ -166,6 +179,7 @@ function summary(e: Entry, d: Data) {
       ([k]) =>
         ![
           "shipment",
+          "employee","reviewer","approver","member","collection","supplier","customerId","lead",
           "step",
           "snapshot",
           "company",
@@ -201,6 +215,24 @@ function summary(e: Entry, d: Data) {
 }
 export function Operations({ area, title }: { area: string; title: string }) {
   const [selected, selectSource] = useState("");
+  const [statement,setStatement]=useState<{reference:string;date:string;statementAmount:string}[]>([]);
+  const [bankRow,chooseBank]=useState(-1);
+  async function importBank(file:File){
+    setStatement([]);chooseBank(-1);setError("");
+    try{
+      if(file.size>2000000)throw Error("Select a statement smaller than 2 MB.");
+      const raw=await file.text();
+      if(/<!DOCTYPE|<!ENTITY/i.test(raw))throw Error("Unsupported XML declarations.");
+      const xml=new DOMParser().parseFromString(raw,"application/xml");
+      const rows=Array.from(xml.querySelectorAll("OFX STMTTRN")).map(node=>{
+        const read=(name:string)=>node.querySelector(name)?.textContent?.trim()||"";
+        const day=read("DTPOSTED").slice(0,8);
+        return {reference:read("FITID"),date:day.slice(0,4)+"-"+day.slice(4,6)+"-"+day.slice(6),statementAmount:read("TRNAMT")};
+      }).filter(r=>r.reference&&r.reference.length<=40&&Number(r.statementAmount)>0);
+      if(!rows.length||xml.querySelector("parsererror"))throw Error("No supported credit entries in this OFX 2 XML file.");
+      setStatement(rows);
+    }catch(e){setError((e as Error).message)}
+  }
   const [data, setData] = useState<Data>(),
     [action, setAction] = useState(""),
     [error, setError] = useState(""),
@@ -348,7 +380,15 @@ export function Operations({ area, title }: { area: string; title: string }) {
     const key = j.details.due + " · " + j.details.centre;
     loads.set(key, {used:(loads.get(key)?.used || 0) + Number(j.details.minutes), centre:j.details.centre});
   }
+  const escalated=(e:Entry)=>d.admin&&!e.mine&&e.details.due<d.today&&
+    ![e.details.reviewer,e.details.approver].includes(d.viewer)&&!d.events.some(r=>r.mine&&r.details.parent===e.id);
   const choices: Record<string, string[][]> = {
+    employee:d.staff.map(s=>[s.id,s.code+" · "+s.name]),
+    paid:[["Paid","Paid"],["Unpaid","Unpaid"]],
+    access:[["Grant","Grant transfer rights"],["Revoke","Revoke transfer rights"]],
+    member:d.people.map(p=>[p.id,p.fullName]),
+    reviewer:d.people.filter(p=>p.id!==d.viewer).map(p=>[p.id,p.fullName]),
+    approver:d.people.filter(p=>p.id!==d.viewer).map(p=>[p.id,p.fullName]),
     supplier:d.suppliers.map(s=>[s.id,s.name]),
     customerId:d.customers.map(s=>[s.id,s.name]),
     collection:d.receipts.map(r=>[r.id,r.day+" · "+r.reference+" · "+r.amount]),
@@ -388,6 +428,13 @@ export function Operations({ area, title }: { area: string; title: string }) {
       .filter((e) => {
         if (!sources[action]?.includes(e.action)) return false;
         const done = children.get(e.id) ?? [];
+        if(e.action==="Branch")return true;
+        if(e.action==="Request"){
+          if(done.includes("Approve")||done.includes("Reject"))return false;
+          const reviewed=done.includes("Review");
+          return (action==="Reject"||action===(reviewed?"Approve":"Review")) &&
+            (escalated(e)||d.viewer===(reviewed?e.details.approver:e.details.reviewer));
+        }
         if(e.action==="JobWork")return vendorLeft(e).gt(0);
         if (action === "RouteStep") return true;
         if (action === "JobCard") return !done.includes("Cancel") && !done.includes("Release");
@@ -430,7 +477,7 @@ export function Operations({ area, title }: { area: string; title: string }) {
       date = ["date", "start", "end", "due", "validUntil"].includes(k);
     return (
       <TextField
-        key={k === "processed" ? name + selected : name}
+        key={k === "processed" ? name + selected : action==="BankMatch"?name+bankRow:name}
         onChange={
           k === "order" || k === "parent"
             ? (e) => selectSource(e.target.value)
@@ -444,7 +491,8 @@ export function Operations({ area, title }: { area: string; title: string }) {
         type={date ? "date" : "text"}
         InputLabelProps={date ? { shrink: true } : undefined}
         defaultValue={
-          k === "processed" && plan
+          action==="BankMatch" && statement[bankRow] && (k==="reference"||k==="date"||k==="statementAmount")
+            ? statement[bankRow][k] : k === "processed" && plan
             ? left(plan).toString()
             : ["rejects", "waste"].includes(k)
               ? "0"
@@ -507,6 +555,7 @@ export function Operations({ area, title }: { area: string; title: string }) {
               setError("");
               setCount(1);
               selectSource("");
+              chooseBank(-1);setStatement([]);
               setRequest(crypto.randomUUID());
               setAction(a);
             }}
@@ -515,6 +564,25 @@ export function Operations({ area, title }: { area: string; title: string }) {
           </Button>
         ))}
       </Stack>
+      {area==="payroll"&&<Alert severity="info">Staff come from Employee Master. Payroll finalizes an elapsed month using attendance and paid leave. Enter zero for unused allowances or deductions.</Alert>}
+      {area==="workflow"&&<Card sx={{p:2}}>
+        <Typography variant="h6">Pending approvals</Typography>
+        {d.events.filter(e=>e.action==="Request"&&!children.get(e.id)?.some(a=>["Approve","Reject"].includes(a))).map(e=>{
+          const reviewed=children.get(e.id)?.includes("Review"),v=e.details;
+          const mine=d.viewer===(reviewed?v.approver:v.reviewer);
+          return <Alert key={e.id} sx={{mt:1}} severity={v.due<d.today?"error":mine?"warning":"info"}>
+            {v.due<d.today?"Escalated · ":v.due===d.today?"Due today · ":""}{e.reference} · {v.description} · {v.due} · {reviewed?"Final approval":"Review"} · {mine?"Assigned to you":escalated(e)?"Administrator review available":reviewed?v.final:v.first}
+          </Alert>;
+        })}
+      </Card>}
+      {area==="branches"&&<Card sx={{p:2}}>
+        <Typography variant="h6">Consolidated branch stock</Typography>
+        <Typography>Register each warehouse once. Grant transfer rights at both ends before using Inventory transfers.</Typography>
+        {d.consolidated.map(r=><Box key={r.code} mt={2}>
+          <strong>{r.code} · {r.name} · {r.total} {r.unit}</strong>
+          <Typography>{Object.entries(r.locations).map(([name,n])=>name+" "+n).join(" · ")}</Typography>
+        </Box>)}
+      </Card>}
       {area==="maintenance" && <Card sx={{p:2}}>
         <Typography variant="h6">Equipment history</Typography>
         {d.events.filter(e=>e.action==="Register").map(machine=>{
@@ -765,7 +833,17 @@ export function Operations({ area, title }: { area: string; title: string }) {
                     inspection.
                   </Alert>
                 )}
+                {action==="BankMatch"&&<>
+                  <Button component="label">Read OFX 2 statement locally<input type="file" hidden accept=".ofx,.xml"
+                    onChange={e=>{const f=e.target.files?.[0];if(f)void importBank(f);e.target.value=""}}/></Button>
+                  {!!statement.length&&<TextField select label="Statement credit" value={bankRow} onChange={e=>chooseBank(Number(e.target.value))}>
+                    <MenuItem value={-1}>Enter manually</MenuItem>
+                    {statement.map((r,i)=><MenuItem key={i} value={i}>{r.date} · {r.reference} · {r.statementAmount}</MenuItem>)}
+                  </TextField>}
+                </>}
                 {field("reference")}
+                {action==="Branch"&&<Alert severity="warning">Registering a warehouse immediately restricts transfers. Grant access to authorized operators after saving.</Alert>}
+                {action==="Payroll"&&<Alert severity="warning">Posting finalizes this employee’s month and locks attendance and leave for that period.</Alert>}
                 {action==="CloseYear" && <Alert severity="warning">Enter the fiscal year end. Closing permanently locks all earlier journal and expense dates and carries earnings to equity.</Alert>}
                 {fields[action]
                   .split(" ")
@@ -813,7 +891,7 @@ export function Operations({ area, title }: { area: string; title: string }) {
                       Bill of materials · totals for this batch
                     </Typography>
                     {Array.from({ length: count }, (_, i) => (
-                      <Stack direction="row" key={i} spacing={1}>
+                      <Stack direction={{xs:"column",sm:"row"}} key={i} spacing={1}>
                         {field("item", "item" + i, "Material")}
                         {field("qty", "qty" + i, "Quantity")}
                       </Stack>

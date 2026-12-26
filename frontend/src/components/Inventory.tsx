@@ -116,6 +116,21 @@ function genealogy(rows:Movement[],code:string,forward:boolean){
 }
 export function Inventory({section,session}:{section:string;session:Access}){
   const [barcode,scan]=useState(""),[direction,setDirection]=useState("forward");
+  const [scanError,setScanError]=useState("");
+  async function capture(file:File){
+    setScanError("");
+    try{
+      const Detector=(window as unknown as {BarcodeDetector?:new()=>{detect:(image:ImageBitmap)=>Promise<{rawValue:string}[]>}}).BarcodeDetector;
+      if(!Detector)throw Error("Photo scanning is unavailable in this browser. Use a keyboard scanner or enter the code.");
+      if(file.size>12000000)throw Error("Choose a photo smaller than 12 MB.");
+      const image=await createImageBitmap(file);
+      try{
+        const codes=await new Detector().detect(image);
+        if(codes.length!==1)throw Error("Photograph one clear barcode at a time.");
+        scan(codes[0].rawValue);
+      }finally{image.close()}
+    }catch(e){setScanError((e as Error).message)}
+  }
   const [data,set]=useState<Data>(),[tick,refresh]=useState(0),[query,search]=useState(""),[warehouse,filter]=useState("");
   const [draft,open]=useState<Draft>(),[error,fail]=useState(""),[message,notice]=useState("");
   const navigate=useNavigate();
@@ -170,10 +185,13 @@ export function Inventory({section,session}:{section:string;session:Access}){
     {["ledger","lots","serials"].includes(section)&&<Card sx={{p:2}}>
       <Stack direction={{xs:"column",sm:"row"}} gap={1}>
         <TextField fullWidth label="Scan or enter lot or serial" value={barcode} onChange={e=>scan(e.target.value)}/>
-        <TextField select label="Trace" sx={{minWidth:180}} value={direction} onChange={e=>setDirection(e.target.value)}>
+        <Button component="label" variant="outlined">Scan photo<input hidden type="file" accept="image/*" capture="environment"
+          onChange={e=>{const file=e.target.files?.[0];if(file)void capture(file);e.target.value=""}}/></Button>
+        <TextField select label="Trace" SelectProps={{SelectDisplayProps:{"aria-label":"Trace direction"}}} sx={{minWidth:180}} value={direction} onChange={e=>setDirection(e.target.value)}>
           <MenuItem value="forward">Forward to sales</MenuItem><MenuItem value="reverse">Back to materials</MenuItem>
         </TextField>
       </Stack>
+      {scanError&&<Alert severity="info">{scanError}</Alert>}
       {code&&group("Linked movements across warehouses",genealogy(d.ledger,code,direction==="forward").map(r=>
         <Box key={r.id} sx={{p:1,overflowWrap:"anywhere"}}><strong>{itemTitle(r)} · {trace(r)}</strong>
           <Typography variant="body2">{date(r.date)} · {r.location} · {typeLabel(r.type)} · {qty(r.quantity)} {r.unit} · {r.grn||r.reference}</Typography>

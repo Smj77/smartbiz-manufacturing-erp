@@ -22,6 +22,7 @@ coverage/
 *.sqlite
 *.sqlite3
 *.dump
+*.dump.partial
 *.backup
 *.bak
 *.sql.gz

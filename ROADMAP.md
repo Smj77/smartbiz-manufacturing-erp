@@ -2,7 +2,7 @@
 
 The approved priority sequence is 15, 16, 17, 18 and 22. The remaining phases follow as capacity allows. A merged change still needs migration and deployment before it is available to operators.
 
-Phase 15 is implemented through migration `0009_quality`. Phases 16–27 have outstanding work. Phase 16 is next.
+Phases 15 and 16 are implemented through migration `0009_quality`. Phase 16 uses the existing operations tables. Phases 17–27 have outstanding work. Phase 17 is next.
 
 | Phase | Scope | Acceptance target |
 | --- | --- | --- |

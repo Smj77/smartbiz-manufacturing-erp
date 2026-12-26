@@ -33,6 +33,16 @@ Use a distinct reference per action within each module. Retry the same request w
 
 Migration 0009 grants Quality approve to existing built-in Company Admin and Super Admin roles. Quarantine and Disposition require Quality view and create plus Inventory view and create. Verify and Disposition also require Quality approve. Use two distinct users for the review workflow.
 
+## Phase 16 - Manufacturing planning
+
+In Production Orders & BOM, create a plan as usual. Material requirements groups unissued demand by material and planned start date. It allocates available untracked stock to earlier dates first. The shortage is the additional quantity needed on that date. Inventory view access is required. This projection pools warehouses, excludes future receipts and creates no reservations. Check the issuing warehouse before posting.
+
+1. Register each work centre with its daily capacity in minutes. Create reusable route steps with a fixed duration per job.
+2. Add job cards to a draft plan in execution order. Choose a step, date and operator or team. Dates must stay within the plan and cannot move backwards. The capacity chart includes completed work. Cancelling an unstarted order frees its bookings.
+3. Release locks the route. Issue materials according to company policy. Use Complete job in sequence to record actual minutes and notes. Finish becomes available for posting once all scheduled cards are complete. Plans without cards retain the original workflow.
+
+Capacity uses scheduled minutes per calendar day. Actual minutes are recorded separately. The operator field is a label and the activity history identifies the signed-in user. Production create access is required to schedule and complete work. Deploy matching builds together since older servers do not enforce job completion.
+
 ## Permissions
 
 Migration 0007 assigns view, create and export for Production, SalesFulfillment, Quality, Maintenance and Journals to existing built-in Company Admin and Super Admin roles, plus Production approve. Review those grants before rollout. New tenants need corresponding grants provisioned. Check SMARTBIZ_MODULE_ENTITLEMENTS if configured.
@@ -61,7 +71,7 @@ npm.cmd run test:documents
 
 ## Remaining release work
 
-- Production needs reusable routing steps, tracked inventory and labor and overhead allocation.
+- Production still needs tracked inventory and labor and overhead allocation.
 - Sales needs quote conversion, partial shipment returns, credit notes and statutory invoice handling. Review applicable tax treatment before using billing data externally.
 - Quality holds are initiated manually. Maintenance needs recurring service generation.
 - Finance needs automated subledger reconciliation, period controls, GST reconciliation, consolidated financial statements and reviewed reversal workflows. A manual trial balance is insufficient for statutory accounts.

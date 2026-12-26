@@ -669,9 +669,27 @@ async function test() {
     await op("finance","Journal",journal);
     await move("receipt",{...loc,quantity:"6",cost:"12.50"});
     const plan=await op("production","Plan",{product:item.id,start:today,end:today,quantity:"4",routing:"Assemble",materials:[{item:part.id,quantity:"5"}]});
+    const centre=await op("production","WorkCentre",{description:"Assembly",capacity:"60"});
+    const step=await op("production","RouteStep",{parent:centre,description:"Fit",minutes:"30"});
+    const card={parent:plan,step,due:today,operator:"Day shift"};
+    const firstJob=await op("production","JobCard",card);
+    const secondJob=await op("production","JobCard",card);
+    await op("production","JobCard",card,409);
+    const completion={parent:firstJob,actualMinutes:"25",description:"Checked"};
+    await op("production","CompleteJob",completion,409);
+    const mrp=async()=> (await (await req("operations/production","GET")).json()).requirements;
+    assert((await mrp()).some((r:any)=>r.due===today && Number(r.needed)===5));
     await op("production","Release",{parent:plan});
+    await op("production","JobCard",card,409);
+    await op("production","CompleteJob",{...completion,parent:secondJob},409);
     await op("production","Issue",{parent:plan,warehouse:foreignWh.id},400);
     await op("production","Issue",{parent:plan,warehouse:wh});
+    assert(!(await mrp()).some((r:any)=>r.due===today && Number(r.needed)===5));
+    await op("production","Finish",{parent:plan,warehouse:wh,rejects:"0",waste:"0"},409);
+    await op("production","CompleteJob",completion);
+    await op("production","CompleteJob",completion,409);
+    await op("production","CompleteJob",{...completion,parent:secondJob});
+    console.log("Material planning, capacity, routing and job completion passed");
     await op("production","Finish",{parent:plan,warehouse:wh,rejects:"5",waste:"0"},400);
     await op("production","Finish",{parent:plan,warehouse:wh,processed:"1",rejects:"0",waste:"0"});
     const [partialBatch]=await db.$queryRaw<{status:string,qty:string}[]>`SELECT o.status,m.consumed_quantity::text qty FROM production_orders o JOIN production_materials m ON m.production_order_id=o.id WHERE o.id=${plan}::uuid`;
@@ -747,6 +765,12 @@ async function test() {
     for(const area of ["production","sales","quality","maintenance","finance"]){
       await page.goto(url+"/"+area+"/operations");
       await page.getByText(/^Activity/).last().waitFor({timeout:5000});
+      if(area==="production"){
+        await page.getByText(/60 \/ 60 min booked/).waitFor({timeout:5000});
+        await page.getByRole("button",{name:"Job card",exact:true}).click();
+        await page.getByRole("dialog").getByText(/Route step/).first().waitFor({timeout:5000});
+        await page.keyboard.press("Escape");
+      }
       if(area==="finance")await page.getByText(/Net 7\.95/).waitFor({timeout:5000});
       if(area==="maintenance"){
         await page.getByRole("button",{name:"Register",exact:true}).click();

@@ -26,6 +26,7 @@ type Entry = {
   details: Record<string, string>;
 };
 type Data = {
+  requirements: { code:string; name:string; unit:string; due:string; needed:string; free:string; shortage:string }[] | null;
   positions: {
     item: string;
     warehouse: string;
@@ -62,6 +63,10 @@ type Data = {
 };
 const fields: Record<string, string> = {
   Plan: "product quantity start end routing",
+  WorkCentre: "description capacity",
+  RouteStep: "parent description minutes",
+  JobCard: "parent step due operator",
+  CompleteJob: "parent actualMinutes description",
   Release: "parent",
   Cancel: "parent",
   Issue: "parent warehouse",
@@ -85,6 +90,9 @@ const fields: Record<string, string> = {
   Expense: "date category credit creditClass amount description",
 };
 const sources: Record<string, string[]> = {
+  RouteStep: ["WorkCentre"],
+  JobCard: ["Plan"],
+  CompleteJob: ["JobCard"],
   Release: ["Plan"],
   Issue: ["Plan"],
   Finish: ["Plan"],
@@ -101,6 +109,14 @@ const sources: Record<string, string[]> = {
   Service: ["Schedule", "Breakdown"],
 };
 const labels: Record<string, string> = {
+  WorkCentre: "Work centre",
+  RouteStep: "Route step",
+  JobCard: "Job card",
+  CompleteJob: "Complete job",
+  capacity: "Daily capacity (minutes)",
+  minutes: "Minutes per job",
+  actualMinutes: "Actual minutes",
+  step: "Route step",
   position: "Available stock",
   held: "Quantity on hold",
   rootCause: "Root cause",
@@ -129,6 +145,7 @@ function summary(e: Entry, d: Data) {
       ([k]) =>
         ![
           "shipment",
+          "step",
           "snapshot",
           "company",
           "address",
@@ -283,7 +300,18 @@ export function Operations({ area, title }: { area: string; title: string }) {
   const left = (e: Entry) =>
     new Decimal(e.details.quantity).sub(processed.get(e.id) ?? 0);
   const plan = d.events.find((e) => e.action === "Plan" && e.id === selected);
+  const jobs = d.events.filter(e => e.action === "JobCard" && !children.get(e.details.parent)?.includes("Cancel"))
+    .sort((a,b) => a.details.due.localeCompare(b.details.due) || a.details.source.localeCompare(b.details.source) ||
+      Number(a.details.sequence) - Number(b.details.sequence));
+  const pending = jobs.filter(j => !children.get(j.id)?.includes("CompleteJob"));
+  const loads = new Map<string, {used:number; centre:string}>();
+  for (const j of jobs) {
+    const key = j.details.due + " · " + j.details.centre;
+    loads.set(key, {used:(loads.get(key)?.used || 0) + Number(j.details.minutes), centre:j.details.centre});
+  }
   const choices: Record<string, string[][]> = {
+    step: d.events.filter(e => e.action === "RouteStep").map(e =>
+      [e.id, e.reference + " · " + e.details.source + " · " + e.details.description + " · " + e.details.minutes + " min"]),
     position: d.positions.map((p) => [
       positionKey(p),
       [
@@ -317,6 +345,11 @@ export function Operations({ area, title }: { area: string; title: string }) {
       .filter((e) => {
         if (!sources[action]?.includes(e.action)) return false;
         const done = children.get(e.id) ?? [];
+        if (action === "RouteStep") return true;
+        if (action === "JobCard") return !done.includes("Cancel") && !done.includes("Release");
+        if (action === "CompleteJob")
+          return children.get(e.details.parent)?.includes("Release") &&
+            pending.find(j => j.details.parent === e.details.parent)?.id === e.id;
         if (e.action === "Plan")
           return (
             !done.includes("Cancel") &&
@@ -434,10 +467,41 @@ export function Operations({ area, title }: { area: string; title: string }) {
               setAction(a);
             }}
           >
-            {a}
+            {label(a)}
           </Button>
         ))}
       </Stack>
+      {area === "production" && <>
+        {d.requirements && <Card sx={{p:2}}>
+          <Typography variant="h6">Material requirements</Typography>
+          <Typography variant="body2" color="text.secondary">Unissued demand by start date across warehouses. Free stock excludes tracked goods and earlier demand.</Typography>
+          {!d.requirements.length && <Typography>No outstanding materials.</Typography>}
+          {d.requirements.map(r => <Stack key={r.code+r.due} direction="row" gap={1} flexWrap="wrap" mt={1}>
+            <strong>{r.due} · {r.code} · {r.name}</strong>
+            <Typography>Need {r.needed} {r.unit} · Free {r.free}</Typography>
+            <Chip size="small" color={Number(r.shortage) ? "warning" : "success"}
+              label={Number(r.shortage) ? "Short " + r.shortage + " " + r.unit : "Covered"}/>
+          </Stack>)}
+        </Card>}
+        <Card sx={{p:2}}>
+          <Typography variant="h6">Work centre capacity</Typography>
+          <Typography variant="body2" color="text.secondary">Create a work centre and reusable route steps. Add job cards in sequence before releasing the plan.</Typography>
+          {Array.from(loads, ([key, {used, centre:ref}]) => {
+            const centre = d.events.find(e => e.action === "WorkCentre" && e.reference === ref);
+            const capacity = Number(centre?.details.capacity);
+            return <Box key={key} mt={1}>
+              <Typography>{key} · {used} / {capacity} min booked</Typography>
+              <LinearProgress variant="determinate" value={100*used/capacity}/>
+            </Box>;
+          })}
+          <Typography variant="h6" mt={2}>Open job cards</Typography>
+          {!pending.length && <Typography>No jobs waiting.</Typography>}
+          {pending.map(({id, reference, details:j}) => <Box key={id} mt={1}>
+            <strong>{j.due} · {j.source} · Step {j.sequence} · {j.operation}</strong>
+            <Typography variant="body2">{reference} · {j.centre} · {j.operator} · {j.minutes} min · {children.get(j.parent)?.includes("Release") ? "Released" : "Draft"}</Typography>
+          </Box>)}
+        </Card>
+      </>}
       {area === "quality" && (
         <Card sx={{ p: 2 }}>
           <Typography variant="h6">Open quarantine</Typography>
@@ -620,7 +684,7 @@ export function Operations({ area, title }: { area: string; title: string }) {
       {action && (
         <Dialog open fullWidth onClose={() => !busy && setAction("")}>
           <form onSubmit={submit}>
-            <DialogTitle>{action}</DialogTitle>
+            <DialogTitle>{label(action)}</DialogTitle>
             <DialogContent>
               <Stack spacing={2} pt={1}>
                 {error && <Alert severity="error">{error}</Alert>}
@@ -706,7 +770,7 @@ export function Operations({ area, title }: { area: string; title: string }) {
                 Close
               </Button>
               <Button disabled={busy} variant="contained" type="submit">
-                Post {action.toLowerCase()}
+                Post {label(action).toLowerCase()}
               </Button>
             </DialogActions>
           </form>

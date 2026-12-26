@@ -17,7 +17,7 @@ import {
 } from "./stockLedger";
 
 const areas = {
-  production: ["Production", "Plan", "Release", "Issue", "Finish", "Cancel"],
+  production: ["Production", "Plan", "WorkCentre", "RouteStep", "JobCard", "Release", "Issue", "CompleteJob", "Finish", "Cancel"],
   sales: [
     "SalesFulfillment",
     "Quote",
@@ -75,7 +75,12 @@ const accountClass = z.enum([
   "Income",
   "Expense",
 ]);
+const minutes = z.string().regex(/^[1-9]\d{0,3}$/).refine(v => Number(v) <= 1440);
 const command = z.discriminatedUnion("action", [
+  base.extend({ action: z.literal("WorkCentre"), description: note, capacity: minutes }),
+  linked.extend({ action: z.literal("RouteStep"), description: note, minutes }),
+  linked.extend({ action: z.literal("JobCard"), step: id, due: date, operator: note }),
+  linked.extend({ action: z.literal("CompleteJob"), actualMinutes: minutes, description: note }),
   base.extend({
     action: z.literal("Plan"),
     product: id,
@@ -395,7 +400,7 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
     const valid = (...actions: string[]) =>
       check(actions.includes(p.action), "Invalid source.");
     if (
-      !["Schedule", "Breakdown", "Spare", "Collect", "Finish"].includes(
+      !["Schedule", "Breakdown", "Spare", "Collect", "Finish", "RouteStep", "JobCard"].includes(
         x.action,
       )
     )
@@ -405,6 +410,46 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
         409,
       );
     switch (x.action) {
+      case "RouteStep":
+        valid("WorkCentre");
+        check(Number(x.minutes) <= Number(p.details.capacity), "Step exceeds daily capacity.");
+        break;
+      case "JobCard": {
+        valid("Plan");
+        check(!children.some(r => ["Cancel", "Release"].includes(r.action)), "Schedule draft orders only.", 409);
+        const jobs = children.filter(r => r.action === "JobCard");
+        check(x.due >= p.details.start && x.due <= p.details.end &&
+          jobs.every(j => j.details.due <= x.due), "Schedule in route order within the plan dates.");
+        const [step] = await tx.$queryRaw<EventRow[]>`SELECT * FROM operating_events
+          WHERE company_id=${c}::uuid AND area='production' AND action='RouteStep' AND id=${x.step}::uuid`;
+        check(step, "Select a company route step.");
+        const [centre] = await tx.$queryRaw<EventRow[]>`SELECT * FROM operating_events
+          WHERE company_id=${c}::uuid AND area='production' AND action='WorkCentre' AND id=${step.details.parent}::uuid`;
+        check(centre, "Work centre unavailable.");
+        const [load] = await tx.$queryRaw<{used:number}[]>`SELECT coalesce(sum((j.details->>'minutes')::int),0)::int used
+          FROM operating_events j JOIN production_orders o ON o.company_id=j.company_id AND o.id::text=j.details->>'parent'
+          WHERE j.company_id=${c}::uuid AND j.area='production' AND j.action='JobCard'
+          AND j.details->>'centre'=${centre.reference} AND j.details->>'due'=${x.due} AND o.status <> 'CANCELLED'`;
+        check(load.used + Number(step.details.minutes) <= Number(centre.details.capacity), "Daily work centre capacity exceeded.", 409);
+        Object.assign(extra, { centre: centre.reference, operation: step.details.description,
+          minutes: step.details.minutes, sequence: String(jobs.length + 1) });
+        break;
+      }
+      case "CompleteJob": {
+        valid("JobCard");
+        const route = await tx.$queryRaw<EventRow[]>`SELECT * FROM operating_events WHERE company_id=${c}::uuid
+          AND area='production' AND details->>'parent'=${p.details.parent}`;
+        check(route.some(r => r.action === "Release") && !route.some(r => r.action === "Cancel"),
+          "Release the order before completing jobs.", 409);
+        const prior = route.filter(j => j.action === "JobCard" && Number(j.details.sequence) < Number(p.details.sequence));
+        if (prior.length) {
+          const completed = await tx.$queryRaw<unknown[]>`SELECT DISTINCT details->>'parent' FROM operating_events
+            WHERE company_id=${c}::uuid AND area='production' AND action='CompleteJob'
+            AND details->>'parent' IN (${Prisma.join(prior.map(j => j.id))})`;
+          check(completed.length === prior.length, "Complete earlier jobs first.", 409);
+        }
+        break;
+      }
       case "Schedule":
       case "Breakdown":
         valid("Register");
@@ -581,6 +626,14 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
           ).map((s) => [s.key, s.value]),
         );
         const backflush = settings.issuePolicy === "backflush";
+        const jobs = children.filter(j => j.action === "JobCard");
+        if (jobs.length && (x.action === "Finish" || x.action === "Cancel")) {
+          const done = await tx.$queryRaw<unknown[]>`SELECT DISTINCT details->>'parent' FROM operating_events
+            WHERE company_id=${c}::uuid AND area='production' AND action='CompleteJob'
+            AND details->>'parent' IN (${Prisma.join(jobs.map(j => j.id))})`;
+          check(x.action === "Finish" ? done.length === jobs.length : !done.length,
+            "Complete all jobs before finishing. Orders with completed jobs cannot be cancelled.", 409);
+        }
         if (x.action === "Release" && settings.approvalRequired)
           check(
             a.permissions.has("Production:approve") && p.actor !== a.userId,
@@ -877,6 +930,23 @@ export function operations(db: PrismaClient) {
           JOIN sales_order_lines l ON l.id=r.line_id JOIN items i ON i.id=l.item_id JOIN units u ON u.id=i.unit_id
           WHERE r.company_id=${companyId}::uuid AND r.remaining>0 GROUP BY o.id,c.name ORDER BY o.order_number`
             : [];
+        const requirements = area === "production" && a.permissions.has("Inventory:view") && a.enabledModules.includes("inventory")
+          ? await db.$queryRaw`WITH demand AS (
+            SELECT m.material_item_id item, o.planned_start::date due,
+              sum(m.planned_quantity-m.issued_quantity) needed
+            FROM production_materials m JOIN production_orders o ON o.id=m.production_order_id
+            WHERE o.company_id=${companyId}::uuid AND o.status IN ('DRAFT','RELEASED','IN_PROGRESS')
+              AND m.planned_quantity>m.issued_quantity GROUP BY 1,2
+          ), supply AS (
+            SELECT item_id, sum(available) available FROM inventory_positions
+            WHERE company_id=${companyId}::uuid AND lot_code='' AND serial_code='' AND available>0 GROUP BY item_id
+          ), net AS (
+            SELECT d.*, greatest(0,coalesce(s.available,0)-coalesce(sum(needed) OVER
+              (PARTITION BY item ORDER BY due ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0)) free
+            FROM demand d LEFT JOIN supply s ON s.item_id=d.item
+          ) SELECT i.item_code code,i.name,u.code unit,n.due::text due,n.needed::text needed,n.free::text free,
+            greatest(n.needed-n.free,0)::text shortage FROM net n JOIN items i ON i.id=n.item
+            JOIN units u ON u.id=i.unit_id ORDER BY n.due,i.item_code` : null;
         const receivables =
           area === "sales"
             ? await db.$queryRaw`SELECT i.reference,i.details->>'customer' customer,i.details->>'taxAmount' tax,
@@ -900,6 +970,7 @@ export function operations(db: PrismaClient) {
           canDownload: a.permissions.has("Documents:download"),
           canExport: a.permissions.has(grant + ":export"),
           positions,
+          requirements,
           actions: canPost
             ? actions.filter(
                 (action) =>

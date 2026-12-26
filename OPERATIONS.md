@@ -49,6 +49,15 @@ Pick one stock position per component or shipment line from the issuing warehous
 
 In Inventory ledger, Lots or Serials, scan with a keyboard scanner or enter an exact code. Forward tracing follows production batches to outputs and sales. Reverse tracing follows batches back to inputs. All matching items are included when codes overlap. Results show potential batch relationships, including all partial completions. Tracing stops at untracked stock. MRP still forecasts using untracked stock only.
 
+## Finance, sales, maintenance and subcontracting
+
+- The trial balance now derives receivables, output GST, sales and bank receipts from all stored invoices, credit notes and collections. Review existing manual entries for double counting before upgrade. The ledger treats sales tax as output GST and collections as bank deposits. Net income includes recorded revenue and manual journal expenses. It excludes unposted costs and is not a statutory profit statement.
+- Use a unique bank statement reference to match an exact receipt. Reconcile GST compares an entered monthly output tax total to the books at posting time. Repeat after corrections. No portal submission, bank feed or input tax matching is performed.
+- A company administrator with journal creation access can close through a past fiscal year end after matching bank receipts. Review balances first. Close locks earlier operations journal and expense dates and carries cumulative earnings into equity. It does not lock separate procurement or project records.
+- Create a lead, then quote using the same customer name. Convert a valid quote into one draft sales order with a matching customer and tax-inclusive line total. Review in Sales before confirmation. Admins can set a customer limit and issue proportional credit notes up to the outstanding amount. Dispatch checks opening balance and unreturned shipments less payments and credits.
+- On equipment schedules, enter a repeat interval in days. Completing service generates the next due date from the last scheduled date. Record downtime in minutes. Search by equipment reference for history.
+- In Production, Job work sends one material to an active supplier. Vendor consumption records usage and Vendor return restores unused material at issue cost. The outstanding balance must reach zero to reconcile the order. Record finished goods receipts separately.
+
 ## Permissions
 
 Migration 0007 assigns view, create and export for Production, SalesFulfillment, Quality, Maintenance and Journals to existing built-in Company Admin and Super Admin roles, plus Production approve. Review those grants before rollout. New tenants need corresponding grants provisioned. Check SMARTBIZ_MODULE_ENTITLEMENTS if configured.
@@ -78,7 +87,6 @@ npm.cmd run test:documents
 ## Remaining release work
 
 - Production still needs labor and overhead allocation.
-- Sales needs quote conversion, partial shipment returns, credit notes and statutory invoice handling. Review applicable tax treatment before using billing data externally.
-- Quality holds are initiated manually. Maintenance needs recurring service generation.
-- Finance needs automated subledger reconciliation, period controls, GST reconciliation, consolidated financial statements and reviewed reversal workflows. A manual trial balance is insufficient for statutory accounts.
+- Sales needs partial shipment returns and statutory invoice handling. Review applicable tax treatment before using billing data externally.
+- Quality holds are initiated manually. Finance still needs reviewed reversal workflows and integration with purchasing and payroll.
 - Reporting needs server-side pagination and load testing. Complete deployment-specific security review, backup scheduling, recovery objectives, staging acceptance and live rollout separately.

@@ -1,5 +1,7 @@
 ﻿import { sha256 } from "./security";
 import { amounts } from "./documents/data";
+import { ledger, reconcile, reservedAccounts } from "./financeLedger";
+import { allocate } from "./documents/config";
 import Handlebars from "handlebars";
 import { pdf } from "./documents/render";
 import { Prisma, PrismaClient } from "@prisma/client";
@@ -17,9 +19,10 @@ import {
 } from "./stockLedger";
 
 const areas = {
-  production: ["Production", "Plan", "WorkCentre", "RouteStep", "JobCard", "Release", "Issue", "CompleteJob", "Finish", "Cancel"],
+  production: ["Production", "Plan", "WorkCentre", "RouteStep", "JobCard", "Release", "Issue", "CompleteJob", "Finish", "Cancel","JobWork","VendorReturn","VendorUse"],
   sales: [
     "SalesFulfillment",
+    "Lead","ConvertQuote","CreditLimit","CreditNote",
     "Quote",
     "Dispatch",
     "Invoice",
@@ -42,7 +45,7 @@ const areas = {
     "Spare",
     "Service",
   ],
-  finance: ["Journals", "Journal", "Expense"],
+  finance: ["Journals", "Journal", "Expense","BankMatch","GstCheck","CloseYear"],
 };
 const areaKey = z.enum([
   "production",
@@ -77,6 +80,17 @@ const accountClass = z.enum([
 ]);
 const minutes = z.string().regex(/^[1-9]\d{0,3}$/).refine(v => Number(v) <= 1440);
 const command = z.discriminatedUnion("action", [
+  base.extend({action:z.literal("JobWork"),supplier:id,item:id,warehouse:id,quantity,due:date,description:note}),
+  linked.extend({action:z.literal("VendorReturn"),quantity,description:note}),
+  linked.extend({action:z.literal("VendorUse"),quantity,description:note}),
+  base.extend({action:z.literal("BankMatch"),collection:id,statementAmount:money,date}),
+  base.extend({action:z.literal("GstCheck"),month:z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),declared:money.or(z.literal("0"))}),
+  base.extend({action:z.literal("CloseYear"),date}),
+  base.extend({action:z.literal("Lead"),customer:note,description:note,due:date}),
+  linked.extend({action:z.literal("ConvertQuote"),customerId:id,item:id,quantity,rate:money,
+    taxPercent:z.string().regex(/^\d{1,3}(\.\d{1,3})?$/).refine(v=>Number(v)<=100)}),
+  base.extend({action:z.literal("CreditLimit"),customerId:id,limit:money.or(z.literal("0"))}),
+  linked.extend({action:z.literal("CreditNote"),amount:money,description:note}),
   base.extend({ action: z.literal("WorkCentre"), description: note, capacity: minutes }),
   linked.extend({ action: z.literal("RouteStep"), description: note, minutes }),
   linked.extend({ action: z.literal("JobCard"), step: id, due: date, operator: note }),
@@ -107,6 +121,7 @@ const command = z.discriminatedUnion("action", [
   }),
   base.extend({
     action: z.literal("Quote"),
+    lead:id.optional(),
     customer: note,
     description: note,
     amount: money,
@@ -166,6 +181,7 @@ const command = z.discriminatedUnion("action", [
   }),
   linked.extend({
     action: z.literal("Schedule"),
+    interval:z.string().regex(/^[1-9]\d{0,2}$/).optional(),
     due: date,
     description: note,
   }),
@@ -178,6 +194,7 @@ const command = z.discriminatedUnion("action", [
   linked.extend({ action: z.literal("Breakdown"), description: note }),
   linked.extend({
     action: z.literal("Service"),
+    downtime:z.string().regex(/^\d{1,7}$/).optional(),
     description: note,
     technician: note,
   }),
@@ -229,6 +246,15 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
     return;
   }
   const extra: Record<string, string> = {};
+  if(["CreditLimit","CreditNote","CloseYear"].includes(x.action))
+    check(a.moduleAdmin,"Company administration required.",403);
+  if(x.action==="Journal"||x.action==="Expense"){
+    check(x.date>(await ledger(tx,c)).through,"This period is closed.",409);
+    check(![x.action==="Expense"?x.category:x.debit,x.credit].some(v=>reservedAccounts.includes(v)),"Reserved ledger account.");
+  }
+  if(x.action==="BankMatch"||x.action==="GstCheck"||x.action==="CloseYear")
+    Object.assign(extra,await reconcile(tx,c,x));
+  if(["Collect","Invoice","CreditNote"].includes(x.action)) extra.date=await businessDate(tx,c);
   const warehouse = async (w: string) => {
     check(
       a.enabledModules.includes("inventory") &&
@@ -249,6 +275,24 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
     check(row, "Select an active company item.");
     return row;
   };
+  if(x.action==="JobWork"){
+    await warehouse(x.warehouse);
+    const vendor=await tx.supplier.findFirst({where:{id:x.supplier,companyId:c,isActive:true}});
+    check(vendor,"Choose an active supplier.");
+    const material=await item(x.item);
+    Object.assign(extra,{vendor:vendor.name,material:material.name,unitCost:material.standardCost.toString()});
+    await stock(tx,a,x.request,x.item,x.warehouse,new D(x.quantity).neg(),material.standardCost,"MATERIAL_ISSUE",randomUUID(),true,"PRODUCTION");
+  }
+  if(x.action==="CreditLimit"){
+    const buyer=await tx.customer.findFirst({where:{id:x.customerId,companyId:c,isActive:true}});
+    check(buyer,"Select an active customer.");
+    extra.customer=buyer.name;
+  }
+  if(x.action==="Quote"&&x.lead){
+    const [lead]=await tx.$queryRaw<EventRow[]>`SELECT * FROM operating_events WHERE company_id=${c}::uuid AND area='sales' AND action='Lead' AND id=${x.lead}::uuid`;
+    check(lead&&lead.details.customer===x.customer,"Choose a matching lead.");
+    extra.source=lead.reference;
+  }
   if (x.action === "Plan") {
     check(x.end >= x.start, "End date must follow start.");
     check(
@@ -357,6 +401,7 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
       409,
     );
     extra.orderNumber = order.orderNumber;
+    extra.customerId=order.customerId;
     extra.customer = order.customer.name;
     extra.shipment = x.request;
     extra.taxAmount = lines
@@ -376,6 +421,17 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
     extra.amount = lines
       .reduce((sum, l) => sum.add(l.lineTotal), new D(0))
       .toFixed(2);
+    const [limit]=await tx.$queryRaw<{cap:string}[]>`SELECT details->>'limit' cap FROM operating_events WHERE company_id=${c}::uuid
+      AND area='sales' AND action='CreditLimit' AND details->>'customerId'=${order.customerId} ORDER BY created_at DESC,id DESC LIMIT 1`;
+    if(limit){
+      const [exposure]=await tx.$queryRaw<{total:Prisma.Decimal}[]>`SELECT coalesce(sum((d.details->>'amount')::numeric-
+        coalesce((SELECT sum((p.details->>'amount')::numeric) FROM operating_events p WHERE p.company_id=d.company_id AND p.area='sales'
+          AND p.action IN ('CreditNote','Collect') AND p.details->>'parent'=i.id::text),0)),0) total
+        FROM operating_events d JOIN sales_orders o ON o.company_id=d.company_id AND o.id::text=d.details->>'order'
+        LEFT JOIN operating_events i ON i.company_id=d.company_id AND i.area='sales' AND i.details->>'parent'=d.id::text AND i.action IN ('Invoice','Return')
+        WHERE d.company_id=${c}::uuid AND d.area='sales' AND d.action='Dispatch' AND o.customer_id=${order.customerId}::uuid AND i.action IS DISTINCT FROM 'Return'`;
+      check(exposure.total.add(order.customer.openingBalance).add(extra.amount).lte(limit.cap),"Customer credit limit exceeded.",409);
+    }
     check(!x.picks || Object.keys(x.picks).every(k => lines.some(l => l.id===k)), "Unknown shipment pick.");
     for (const l of lines)
       await stock(
@@ -405,7 +461,7 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
     const valid = (...actions: string[]) =>
       check(actions.includes(p.action), "Invalid source.");
     if (
-      !["Schedule", "Breakdown", "Spare", "Collect", "Finish", "RouteStep", "JobCard"].includes(
+      !["Schedule", "Breakdown", "Spare", "Collect", "Finish", "RouteStep", "JobCard","VendorReturn","VendorUse","CreditNote"].includes(
         x.action,
       )
     )
@@ -415,6 +471,33 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
         409,
       );
     switch (x.action) {
+      case "VendorReturn":
+      case "VendorUse":{
+        valid("JobWork");
+        await warehouse(p.details.warehouse);
+        const left=children.reduce((n,r)=>n.sub(r.details.quantity),new D(p.details.quantity)).sub(x.quantity);
+        check(left.gte(0),"Quantity exceeds vendor balance.",409);
+        extra.remaining=left.toString();
+        if(x.action==="VendorReturn") await stock(tx,a,p.id,p.details.item,p.details.warehouse,new D(x.quantity),
+          new D(p.details.unitCost),"MATERIAL_RECEIPT",randomUUID(),true,"PRODUCTION");
+        break;
+      }
+      case "ConvertQuote":{
+        valid("Quote");
+        check(a.permissions.has("Sales:create"),"Sales creation permission required.",403);
+        const buyer=await tx.customer.findFirst({where:{companyId:c,id:x.customerId,isActive:true}});
+        check(buyer&&buyer.name.trim().toLowerCase()===p.details.customer.trim().toLowerCase(),"Customer must match the quote.");
+        await item(x.item);
+        const day=await businessDate(tx,c);
+        check(day<=p.details.validUntil,"Quote expired.",409);
+        const total=amounts(new D(x.quantity),new D(x.rate),new D(x.taxPercent)).total;
+        check(total.eq(p.details.amount),"Line total including tax must match the quote.");
+        const order=await tx.salesOrder.create({data:{companyId:c,customerId:buyer.id,orderNumber:await allocate(tx,c,"SO",day),
+          orderDate:new Date(day+"T00:00:00Z"),status:"DRAFT",notes:"Quote "+p.reference,
+          lines:{create:{itemId:x.item,quantity:x.quantity,rate:x.rate,taxPercent:x.taxPercent,lineTotal:total}}}});
+        extra.orderNumber=order.orderNumber;
+        break;
+      }
       case "RouteStep":
         valid("WorkCentre");
         check(Number(x.minutes) <= Number(p.details.capacity), "Step exceeds daily capacity.");
@@ -487,6 +570,16 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
       }
       case "Service":
         valid("Schedule", "Breakdown");
+        extra.equipment=p.details.source;
+        if(p.details.interval){
+          const next=new Date(p.details.due+"T00:00:00Z");
+          next.setUTCDate(next.getUTCDate()+Number(p.details.interval));
+          const request=randomUUID(), due=next.toISOString().slice(0,10);
+          const scheduled={...p.details,request,reference:request,due};
+          await tx.$executeRaw`INSERT INTO operating_events(id,request_hash,company_id,area,action,reference,details,actor)
+            VALUES(${request}::uuid,${sha256(JSON.stringify(scheduled))},${c}::uuid,'maintenance','Schedule',${request},${JSON.stringify(scheduled)}::jsonb,${a.userId}::uuid)`;
+          extra.nextDue=due;
+        }
         break;
       case "Disposition": {
         valid("Quarantine");
@@ -608,6 +701,7 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
         }
         break;
       }
+      case "CreditNote":
       case "Collect": {
         valid("Invoice");
         const balance = children
@@ -617,6 +711,12 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
           )
           .sub(x.amount);
         check(balance.gte(0), "Payment exceeds outstanding balance.", 409);
+        if(x.action==="CreditNote"){
+          const credits=children.filter(r=>r.action==="CreditNote");
+          const credited=credits.reduce((s,r)=>s.add(r.details.amount),new D(x.amount));
+          const priorTax=credits.reduce((s,r)=>s.add(r.details.taxAmount),new D(0));
+          extra.taxAmount=credited.mul(p.details.taxAmount||0).div(p.details.amount).toDecimalPlaces(2).sub(priorTax).toFixed(2);
+        }
         extra.balance = balance.toFixed(2);
         break;
       }
@@ -871,7 +971,7 @@ export function operations(db: PrismaClient) {
         SELECT * FROM operating_events WHERE company_id=${a.companyId}::uuid AND area IN (${Prisma.join(allowed)})
       ), linked AS (
         SELECT s.*,coalesce(pay.total,0) paid
-        FROM source s LEFT JOIN (SELECT details->>'parent' AS invoice,sum((details->>'amount')::numeric) AS total FROM source WHERE action='Collect' GROUP BY details->>'parent') pay ON pay.invoice=s.id::text
+        FROM source s LEFT JOIN (SELECT details->>'parent' AS invoice,sum((details->>'amount')::numeric) AS total FROM source WHERE action IN ('Collect','CreditNote') GROUP BY details->>'parent') pay ON pay.invoice=s.id::text
       )
       SELECT area,action,count(*)::int AS count,
         count(*) FILTER(WHERE CASE
@@ -888,7 +988,24 @@ export function operations(db: PrismaClient) {
       const company = await db.company.findUniqueOrThrow({
         where: { id: a.companyId },
       });
-      res.json({ rows, currency: company.currencyCode });
+      const indicators:Record<string,string>={};
+      if(allowed.includes("finance")){
+        const {balances}=await ledger(db,a.companyId);
+        const net=balances.filter(b=>["Income","Expense"].includes(b.kind)).reduce((s,b)=>s.sub(b.balance),new D(0));
+        indicators["Net income · open periods"]=net.toFixed(2)+" "+company.currencyCode;
+      }
+      if(allowed.includes("production")){
+        const [yieldRow]=await db.$queryRaw<{rate:string|null}[]>`SELECT
+          round(sum(good_quantity)*100/nullif(sum(good_quantity+rejected_quantity+wastage_quantity),0),2)::text rate
+          FROM production_outputs p JOIN production_orders o ON p.production_order_id=o.id WHERE o.company_id=${a.companyId}::uuid`;
+        if(yieldRow.rate) indicators["Production yield"]=yieldRow.rate+"%";
+      }
+      if(allowed.includes("maintenance")){
+        const [down]=await db.$queryRaw<{minutes:string}[]>`SELECT coalesce(sum((details->>'downtime')::numeric),0)::text minutes
+          FROM operating_events WHERE company_id=${a.companyId}::uuid AND area='maintenance' AND action='Service'`;
+        indicators["Reported downtime"]=down.minutes+" min";
+      }
+      res.json({ rows, currency: company.currencyCode,indicators });
     } catch {
       res.status(503).json({ error: "Operations summary unavailable." });
     }
@@ -911,7 +1028,7 @@ export function operations(db: PrismaClient) {
       if (req.method === "GET") {
         const events =
           await db.$queryRaw`SELECT e.id,e.action,e.reference,e.details,e.created_at AS date,u.full_name AS actor FROM operating_events e JOIN users u ON u.id=e.actor WHERE e.company_id=${companyId}::uuid AND area=${area} ORDER BY e.created_at DESC,e.id`;
-        const items = ["production", "quality", "maintenance"].includes(area)
+        const items = ["production", "quality", "maintenance","sales"].includes(area)
           ? await db.item.findMany({
               where: { companyId, isActive: true },
               select: { id: true, name: true, itemCode: true },
@@ -964,14 +1081,14 @@ export function operations(db: PrismaClient) {
           area === "sales"
             ? await db.$queryRaw`SELECT i.reference,i.details->>'customer' customer,i.details->>'taxAmount' tax,
          i.details->>'amount' amount, ((i.details->>'amount')::numeric-coalesce(sum((p.details->>'amount')::numeric),0))::text balance
-         FROM operating_events i LEFT JOIN operating_events p ON p.company_id=i.company_id AND p.area='sales' AND p.action='Collect' AND p.details->>'parent'=i.id::text
+         FROM operating_events i LEFT JOIN operating_events p ON p.company_id=i.company_id AND p.area='sales' AND p.action IN ('Collect','CreditNote') AND p.details->>'parent'=i.id::text
          WHERE i.company_id=${companyId}::uuid AND i.area='sales' AND i.action='Invoice' GROUP BY i.id ORDER BY i.created_at DESC`
             : [];
-        const balances =
-          area === "finance"
-            ? await db.$queryRaw`WITH entries AS (SELECT details d FROM operating_events WHERE company_id=${companyId}::uuid AND area='finance')
- SELECT account,kind,sum(amount)::text AS balance FROM (SELECT d->>'debit' account,d->>'debitClass' kind,(d->>'amount')::numeric amount FROM entries UNION ALL SELECT d->>'credit',d->>'creditClass',-(d->>'amount')::numeric FROM entries) lines GROUP BY account,kind ORDER BY account`
-            : [];
+        const book=area==="finance"?await ledger(db,companyId):null;
+        const balances=book?.balances.sort((a,b)=>a.account.localeCompare(b.account))??[];
+        const directory={where:{companyId,isActive:true},select:{id:true,name:true}};
+        const suppliers=area==="production"&&inventoryAccess?await db.supplier.findMany(directory):[];
+        const customers=area==="sales"?await db.customer.findMany(directory):[];
         const company = await db.company.findUniqueOrThrow({
           where: { id: companyId },
         });
@@ -984,9 +1101,13 @@ export function operations(db: PrismaClient) {
           canExport: a.permissions.has(grant + ":export"),
           positions,
           requirements,
+          customers,suppliers,receipts:book?.receipts??[],through:book?.through,
           actions: canPost
             ? actions.filter(
                 (action) =>
+                  (!["CreditNote","CreditLimit","CloseYear"].includes(action)||a.moduleAdmin) &&
+                  (action!=="ConvertQuote"||a.permissions.has("Sales:create")) &&
+                  (!["JobWork","VendorUse","VendorReturn"].includes(action)||inventoryAccess) &&
                   (!["Verify", "Disposition"].includes(action) ||
                     a.permissions.has("Quality:approve")) &&
                   (!["Quarantine", "Disposition"].includes(action) ||

@@ -26,6 +26,10 @@ type Entry = {
   details: Record<string, string>;
 };
 type Data = {
+  customers:{id:string;name:string}[];
+  suppliers:{id:string;name:string}[];
+  receipts:{id:string;reference:string;amount:string;day:string}[];
+  through?:string;
   requirements: { code:string; name:string; unit:string; due:string; needed:string; free:string; shortage:string }[] | null;
   positions: {
     item: string;
@@ -62,6 +66,16 @@ type Data = {
   currency: string;
 };
 const fields: Record<string, string> = {
+  JobWork:"supplier item warehouse quantity due description",
+  VendorReturn:"parent quantity description",
+  VendorUse:"parent quantity description",
+  Lead:"customer description due",
+  CreditLimit:"customerId limit",
+  CreditNote:"parent amount description",
+  ConvertQuote:"parent customerId item quantity rate taxPercent",
+  BankMatch:"collection statementAmount date",
+  GstCheck:"month declared",
+  CloseYear:"date",
   Plan: "product quantity start end routing",
   WorkCentre: "description capacity",
   RouteStep: "parent description minutes",
@@ -71,7 +85,7 @@ const fields: Record<string, string> = {
   Cancel: "parent",
   Issue: "parent warehouse",
   Finish: "parent warehouse processed rejects waste",
-  Quote: "customer description amount validUntil",
+  Quote: "lead customer description amount validUntil",
   Dispatch: "order warehouse",
   Invoice: "parent",
   Return: "parent description",
@@ -82,14 +96,15 @@ const fields: Record<string, string> = {
   Correct: "parent rootCause description prevention",
   Verify: "parent description",
   Register: "equipment location",
-  Schedule: "parent due description",
+  Schedule: "parent due description interval",
   Breakdown: "parent description",
   Spare: "parent item warehouse quantity",
-  Service: "parent technician description",
+  Service: "parent technician description downtime",
   Journal: "date debit debitClass credit creditClass amount description",
   Expense: "date category credit creditClass amount description",
 };
 const sources: Record<string, string[]> = {
+  VendorReturn:["JobWork"],VendorUse:["JobWork"],ConvertQuote:["Quote"],CreditNote:["Invoice"],
   RouteStep: ["WorkCentre"],
   JobCard: ["Plan"],
   CompleteJob: ["JobCard"],
@@ -109,6 +124,12 @@ const sources: Record<string, string[]> = {
   Service: ["Schedule", "Breakdown"],
 };
 const labels: Record<string, string> = {
+  JobWork:"Job work",VendorUse:"Vendor consumption",VendorReturn:"Vendor return",
+  CreditLimit:"Credit limit",CreditNote:"Credit note",ConvertQuote:"Convert quote",
+  BankMatch:"Match bank receipt",GstCheck:"Reconcile GST",CloseYear:"Close year",
+  customerId:"Customer",taxPercent:"Tax %",statementAmount:"Statement amount",
+  interval:"Repeat every (days, optional)",downtime:"Downtime (minutes, optional)",
+  declared:"Declared output GST",month:"Tax month (YYYY-MM)",lead:"Lead (optional)",
   WorkCentre: "Work centre",
   RouteStep: "Route step",
   JobCard: "Job card",
@@ -217,6 +238,7 @@ export function Operations({ area, title }: { area: string; title: string }) {
       reference: form.get("reference"),
     };
     for (const k of fields[action].split(" ")) body[k] = form.get(k);
+    for(const k of ["interval","downtime","lead"]) if(!body[k]) delete body[k];
     if (action === "Quarantine") {
       const p = data?.positions.find((row) => positionKey(row) === body.position);
       if (!p) return setError("Select an available stock position.");
@@ -271,6 +293,8 @@ export function Operations({ area, title }: { area: string; title: string }) {
   if (!data)
     return error ? <Alert severity="error">{error}</Alert> : <LinearProgress />;
   const d = data;
+  const vendorLeft=(e:Entry)=>d.events.filter(r=>r.details.parent===e.id)
+    .reduce((n,r)=>n.sub(r.details.quantity),new Decimal(e.details.quantity));
   const net = (kind: string) =>
     d.balances
       .filter((b) => b.kind === kind)
@@ -325,6 +349,10 @@ export function Operations({ area, title }: { area: string; title: string }) {
     loads.set(key, {used:(loads.get(key)?.used || 0) + Number(j.details.minutes), centre:j.details.centre});
   }
   const choices: Record<string, string[][]> = {
+    supplier:d.suppliers.map(s=>[s.id,s.name]),
+    customerId:d.customers.map(s=>[s.id,s.name]),
+    collection:d.receipts.map(r=>[r.id,r.day+" · "+r.reference+" · "+r.amount]),
+    lead:[["","No lead"],...d.events.filter(e=>e.action==="Lead").map(e=>[e.id,e.reference+" · "+e.details.customer])],
     step: d.events.filter(e => e.action === "RouteStep").map(e =>
       [e.id, e.reference + " · " + e.details.source + " · " + e.details.description + " · " + e.details.minutes + " min"]),
     position: d.positions.map((p) => [
@@ -360,6 +388,7 @@ export function Operations({ area, title }: { area: string; title: string }) {
       .filter((e) => {
         if (!sources[action]?.includes(e.action)) return false;
         const done = children.get(e.id) ?? [];
+        if(e.action==="JobWork")return vendorLeft(e).gt(0);
         if (action === "RouteStep") return true;
         if (action === "JobCard") return !done.includes("Cancel") && !done.includes("Release");
         if (action === "CompleteJob")
@@ -408,7 +437,7 @@ export function Operations({ area, title }: { area: string; title: string }) {
             : undefined
         }
         fullWidth
-        required
+        required={!["interval","downtime","lead"].includes(k)}
         name={name}
         label={k === "amount" ? caption + " (" + d.currency + ")" : caption}
         select={!!options}
@@ -486,7 +515,20 @@ export function Operations({ area, title }: { area: string; title: string }) {
           </Button>
         ))}
       </Stack>
+      {area==="maintenance" && <Card sx={{p:2}}>
+        <Typography variant="h6">Equipment history</Typography>
+        {d.events.filter(e=>e.action==="Register").map(machine=>{
+          const jobs=d.events.filter(e=>e.details.parent===machine.id);
+          const services=d.events.filter(e=>e.action==="Service" && jobs.some(j=>j.id===e.details.parent));
+          const next=jobs.filter(j=>!children.get(j.id)?.includes("Service")).map(j=>j.details.due).filter(Boolean).sort()[0];
+          return <Typography key={machine.id}>{machine.reference} · {machine.details.equipment} · {services.length} services · {services.reduce((n,s)=>n+Number(s.details.downtime||0),0)} min down · Next {next||"unscheduled"}</Typography>;
+        })}
+      </Card>}
       {area === "production" && <>
+        {d.events.some(e=>e.action==="JobWork") && <Card sx={{p:2}}>
+          <Typography variant="h6">Stock with subcontractors</Typography>
+          {d.events.filter(e=>e.action==="JobWork").map(e=><Typography key={e.id}>{e.reference} · {e.details.vendor} · {e.details.material} · Due {e.details.due} · {vendorLeft(e).toString()} of {e.details.quantity} outstanding</Typography>)}
+        </Card>}
         {d.requirements && <Card sx={{p:2}}>
           <Typography variant="h6">Material requirements</Typography>
           <Typography variant="body2" color="text.secondary">Unissued demand by start date across warehouses. Free stock excludes tracked goods and earlier demand.</Typography>
@@ -574,8 +616,9 @@ export function Operations({ area, title }: { area: string; title: string }) {
       {area === "finance" && (
         <Card sx={{ p: 2 }}>
           <Typography variant="h6">
-            Manual trial balance · {d.currency}
+            Trial balance · {d.currency}
           </Typography>
+          <Typography>Sales, receipts and manual journals · {d.receipts.length} unmatched receipts · Closed through {d.through||"no prior period"}</Typography>
           {d.balances.map((b) => (
             <Stack
               key={b.account}
@@ -592,14 +635,14 @@ export function Operations({ area, title }: { area: string; title: string }) {
             </Stack>
           ))}
           <Typography variant="h6" mt={2}>
-            Profit and loss · all manual entries
+            Profit and loss · open periods
           </Typography>
           <Typography>
             Income {net("Income").neg().toFixed(2)} · Expenses{" "}
             {net("Expense").toFixed(2)} · Net {profit.toFixed(2)}
           </Typography>
           <Typography variant="h6" mt={2}>
-            Balance sheet · manual entries
+            Balance sheet
           </Typography>
           <Typography>
             Assets {net("Asset").toFixed(2)} · Liabilities{" "}
@@ -723,13 +766,14 @@ export function Operations({ area, title }: { area: string; title: string }) {
                   </Alert>
                 )}
                 {field("reference")}
+                {action==="CloseYear" && <Alert severity="warning">Enter the fiscal year end. Closing permanently locks all earlier journal and expense dates and carries earnings to equity.</Alert>}
                 {fields[action]
                   .split(" ")
                   .map((k) =>
                     field(
                       k,
                       k,
-                      action === "Spare" && k === "quantity"
+                      action !== "Plan" && k === "quantity"
                         ? "Quantity"
                         : label(k),
                     ),

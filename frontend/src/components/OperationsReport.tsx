@@ -20,7 +20,7 @@ type Row = {
   outstanding: string | null;
 };
 export function OperationsReport() {
-  const [data, setData] = useState<{ rows: Row[]; currency: string }>();
+  const [data, setData] = useState<{ rows: Row[]; currency: string; indicators:Record<string,string> }>();
   const [error, setError] = useState("");
   const [revision, refresh] = useState(0);
   const navigate = useNavigate();
@@ -49,6 +49,12 @@ export function OperationsReport() {
         unbilled dispatches, unpaid invoices, unresolved failed inspections and
         outstanding service jobs.
       </Typography>
+      {data&&!error&&<Stack direction={{xs:"column",md:"row"}} gap={2}>
+        {Object.entries(data.indicators).map(([label,value])=><Card key={label} sx={{p:2,flex:1}}>
+          <Typography color="text.secondary">{label}</Typography>
+          <Typography variant="h5">{value}</Typography>
+        </Card>)}
+      </Stack>}
       {error ? (
         <Alert severity="error">{error}</Alert>
       ) : !data ? (

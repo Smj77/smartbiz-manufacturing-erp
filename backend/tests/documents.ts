@@ -771,7 +771,7 @@ async function test() {
         await page.getByRole("dialog").getByText(/Route step/).first().waitFor({timeout:5000});
         await page.keyboard.press("Escape");
       }
-      if(area==="finance")await page.getByText(/Net 7\.95/).waitFor({timeout:5000});
+      if(area==="finance")await page.getByText(/Net 207\.95/).waitFor({timeout:5000});
       if(area==="maintenance"){
         await page.getByRole("button",{name:"Register",exact:true}).click();
         await page.getByLabel(/Unique reference/).fill("EQUIP-02");
@@ -805,6 +805,35 @@ async function test() {
     const [returnedUnit]=await db.$queryRaw<{qty:string}[]>`SELECT available::text qty FROM inventory_positions WHERE company_id=${companyId}::uuid AND serial_code='UNIT-17'`;
     assert.equal(Number(returnedUnit.qty),1);
     console.log("Lot consumption, serialized output, shipment and return passed");
+    const buyer=(await db.salesOrder.findUniqueOrThrow({where:{id:tracedSale.id},include:{customer:true}})).customer;
+    const lead=await op("sales","Lead",{customer:buyer.name,description:"Trade enquiry",due:today});
+    const quote=await op("sales","Quote",{customer:buyer.name,lead,description:"Sample",amount:"118",validUntil:"2099-01-01"});
+    const convert={parent:quote,customerId:buyer.id,item:item.id,quantity:"1",rate:"100",taxPercent:"18"};
+    await op("sales","ConvertQuote",convert);
+    await op("sales","ConvertQuote",convert,409);
+    await op("sales","CreditLimit",{customerId:buyer.id,limit:"1"});
+    await op("sales","Dispatch",{order:tracedSale.id,warehouse:wh},409);
+    await op("sales","CreditNote",{parent:billing,amount:"11.80",description:"Discount"});
+    await op("sales","CreditNote",{parent:billing,amount:"220",description:"Over-credit"},409);
+    const book=await (await req("operations/finance","GET")).json();
+    assert.equal(Number(book.balances.find((b:any)=>b.account==="ERP RECEIVABLES").balance),214.2);
+    const bank={collection:book.receipts[0].id,statementAmount:"10",date:today};
+    await op("finance","BankMatch",{...bank,statementAmount:"12"},409);
+    await op("finance","BankMatch",bank);
+    await op("finance","BankMatch",bank,409);
+    await op("finance","GstCheck",{month:today.slice(0,7),declared:"34.20"});
+    await op("finance","CloseYear",{date:"2020-03-31"});
+    await op("finance","Journal",{...journal,date:"2020-03-31"},409);
+    await move("receipt",{...loc,quantity:"2",cost:"12.50"});
+    const work=await op("production","JobWork",{...loc,supplier,quantity:"2",due:today,description:"Polishing"});
+    await op("production","VendorUse",{parent:work,quantity:"1",description:"Consumed"});
+    await op("production","VendorReturn",{parent:work,quantity:"2",description:"Excess"},409);
+    await op("production","VendorReturn",{parent:work,quantity:"1",description:"Unused"});
+    const cycle=await op("maintenance","Schedule",{parent:machine,interval:"7",due:today,description:"Weekly"});
+    await op("maintenance","Service",{parent:cycle,downtime:"45",technician:"A",description:"Complete"});
+    const serviceData=await (await req("operations/maintenance","GET")).json();
+    assert(serviceData.events.some((e:any)=>e.action==="Schedule"&&e.details.interval==="7"&&e.details.due>today));
+    console.log("CRM, credit, ledger, reconciliation, close, vendor stock and recurring service passed");
     console.log("Operations workflow, stock, balances, access and browser checks passed");
     await page.screenshot({ path: join(tmpdir(), "smartbiz-order-test.png") });
   } finally {

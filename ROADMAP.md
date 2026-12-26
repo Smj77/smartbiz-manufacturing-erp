@@ -2,7 +2,7 @@
 
 The approved priority sequence is 15, 16, 17, 18 and 22. The remaining phases follow as capacity allows. A merged change still needs migration and deployment before it is available to operators.
 
-Phases 15–17 are implemented through migration `0010_serial_returns`. Phase 18 is next.
+Phases 15–20, 22 and 24 have application workflows through migration `0010_serial_returns`. See Operations for scope and limitations.
 
 | Phase | Scope | Acceptance target |
 | --- | --- | --- |

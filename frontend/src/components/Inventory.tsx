@@ -101,7 +101,21 @@ function PostDialog({draft,data,close,saved}:{draft:Draft;data:Data;close:()=>vo
   </Dialog>
 }
 
+function genealogy(rows:Movement[],code:string,forward:boolean){
+  const key=(r:Movement)=>JSON.stringify([r.item,r.lot,r.serial]);
+  const tracked=(r:Movement)=>!!(r.lot||r.serial);
+  const found=new Set(rows.filter(r=>tracked(r)&&(r.lot===code||r.serial===code)).map(key));
+  const batches=new Set<string>();
+  let size=-1;
+  while(size!==found.size){
+    size=found.size;
+    for(const r of rows) if(r.type===(forward?"PRODUCTION_ISSUE":"PRODUCTION_OUTPUT")&&found.has(key(r))) batches.add(r.reference);
+    for(const r of rows) if(r.type===(forward?"PRODUCTION_OUTPUT":"PRODUCTION_ISSUE")&&batches.has(r.reference)&&tracked(r))found.add(key(r));
+  }
+  return rows.filter(r=>found.has(key(r))||(r.source==="PRODUCTION"&&batches.has(r.reference)));
+}
 export function Inventory({section,session}:{section:string;session:Access}){
+  const [barcode,scan]=useState(""),[direction,setDirection]=useState("forward");
   const [data,set]=useState<Data>(),[tick,refresh]=useState(0),[query,search]=useState(""),[warehouse,filter]=useState("");
   const [draft,open]=useState<Draft>(),[error,fail]=useState(""),[message,notice]=useState("");
   const navigate=useNavigate();
@@ -149,9 +163,22 @@ export function Inventory({section,session}:{section:string;session:Access}){
   const current=d.positions.filter(show).filter(p=>section==="lots"?p.lot:section==="serials"?p.serial:true);
   const mode=options[section];
   const history=d.history.filter(show);
+  const code=barcode.trim().toUpperCase();
   const menu=section==="receipts"?["goods-receipts","ledger"]:section==="reorder"?["requisitions","items"]:
     ["stock-overview","ledger","receipts","issues","transfers","inventory-reports"];
   return <Stack gap={2} sx={{"@media print":{"& button,& .tools":{display:"none"},"& .MuiCard-root":{overflow:"visible"}}}}>
+    {["ledger","lots","serials"].includes(section)&&<Card sx={{p:2}}>
+      <Stack direction={{xs:"column",sm:"row"}} gap={1}>
+        <TextField fullWidth label="Scan or enter lot or serial" value={barcode} onChange={e=>scan(e.target.value)}/>
+        <TextField select label="Trace" sx={{minWidth:180}} value={direction} onChange={e=>setDirection(e.target.value)}>
+          <MenuItem value="forward">Forward to sales</MenuItem><MenuItem value="reverse">Back to materials</MenuItem>
+        </TextField>
+      </Stack>
+      {code&&group("Linked movements across warehouses",genealogy(d.ledger,code,direction==="forward").map(r=>
+        <Box key={r.id} sx={{p:1,overflowWrap:"anywhere"}}><strong>{itemTitle(r)} · {trace(r)}</strong>
+          <Typography variant="body2">{date(r.date)} · {r.location} · {typeLabel(r.type)} · {qty(r.quantity)} {r.unit} · {r.grn||r.reference}</Typography>
+        </Box>))}
+    </Card>}
     <Stack className="tools" direction="row" gap={1} flexWrap="wrap">
       {menu.map(k=>screens.find(s=>s.key===k)).map(s=>s&&s.key!==section?<Button key={s.key} size="small" variant="outlined" onClick={()=>navigate(s.path)}>{s.label}</Button>:null)}
     </Stack>

@@ -95,9 +95,11 @@ const command = z.discriminatedUnion("action", [
   }),
   linked.extend({ action: z.literal("Release") }),
   linked.extend({ action: z.literal("Cancel") }),
-  linked.extend({ action: z.literal("Issue"), warehouse: id }),
+  linked.extend({ action: z.literal("Issue"), warehouse: id, picks:z.record(id,tracking).optional() }),
   linked.extend({
     action: z.literal("Finish"),
+    picks:z.record(id,tracking).optional(),
+    output:tracking.optional(),
     warehouse: id,
     processed: quantity.optional(),
     rejects: loss,
@@ -112,6 +114,7 @@ const command = z.discriminatedUnion("action", [
   }),
   base.extend({
     action: z.literal("Dispatch"),
+    picks:z.record(id,tracking).optional(),
     order: id,
     warehouse: id,
     lines: z
@@ -211,7 +214,7 @@ export async function operationsReady(db: Tx) {
   return (
     await db.$queryRaw<
       { ok: boolean }[]
-    >`SELECT to_regclass('public.quality_holds') IS NOT NULL ok`
+    >`SELECT to_regclass('public.inventory_serial_first_receipt') IS NOT NULL ok`
   )[0].ok;
 }
 async function post(tx: Tx, a: Auth, area: Area, x: Command) {
@@ -373,6 +376,7 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
     extra.amount = lines
       .reduce((sum, l) => sum.add(l.lineTotal), new D(0))
       .toFixed(2);
+    check(!x.picks || Object.keys(x.picks).every(k => lines.some(l => l.id===k)), "Unknown shipment pick.");
     for (const l of lines)
       await stock(
         tx,
@@ -386,6 +390,7 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
         randomUUID(),
         true,
         "SALES",
+        x.picks?.[l.id],
       );
   }
   if ("parent" in x) {
@@ -581,8 +586,9 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
               item_id: string;
               quantity_delta: Prisma.Decimal;
               unit_cost: Prisma.Decimal;
+              lot:string; serial:string; expiry:string|null;
             }[]
-          >`SELECT item_id,quantity_delta,unit_cost FROM inventory_transactions WHERE company_id=${c}::uuid AND reference_type='SALES' AND reference_id=${p.details.shipment ?? p.details.order}::uuid AND transaction_type='SALES_DISPATCH'`;
+          >`SELECT item_id,quantity_delta,unit_cost,lot_code lot,serial_code serial,expiry::text expiry FROM inventory_transactions WHERE company_id=${c}::uuid AND reference_type='SALES' AND reference_id=${p.details.shipment ?? p.details.order}::uuid AND transaction_type='SALES_DISPATCH'`;
           check(lines.length, "Dispatch movements missing.");
           for (const l of lines)
             await stock(
@@ -597,6 +603,7 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
               randomUUID(),
               true,
               "SALES",
+              {lot:l.lot,serial:l.serial,expiry:l.expiry},
             );
         }
         break;
@@ -685,6 +692,7 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
             }[]
           >`SELECT * FROM production_materials WHERE production_order_id=${p.id}::uuid ORDER BY material_item_id FOR UPDATE`;
           check(rows.length, "Materials missing.");
+          const unused = new Set(Object.keys(x.picks ?? {}));
           let cost = new D(0);
           for (const m of rows) {
             const target = m.planned_quantity
@@ -693,6 +701,7 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
               .toDecimalPlaces(3);
             const issue = target.sub(m.issued_quantity);
             if (issue.gt(0)) {
+              unused.delete(m.material_item_id);
               const i = await item(m.material_item_id);
               cost = cost.add(i.standardCost.mul(issue));
               await stock(
@@ -707,12 +716,14 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
                 randomUUID(),
                 true,
                 "PRODUCTION",
+                x.picks?.[i.id],
               );
             }
             const consumed =
               x.action === "Finish" ? target : m.consumed_quantity;
             await tx.$executeRaw`UPDATE production_materials SET issued_quantity=greatest(issued_quantity,${target}),consumed_quantity=${consumed} WHERE id=${m.id}::uuid`;
           }
+          check(!unused.size, "Select tracking only for components issued now.");
           if (manual) {
             const full = new D(manual.details.cost);
             const allocated = (n: Prisma.Decimal) =>
@@ -723,6 +734,7 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
           if (x.action === "Finish") {
             const good = qty.sub(x.rejects).sub(x.waste);
             check(good.gte(0), "Loss exceeds processed quantity.");
+            check(!x.output || good.gt(0), "Tracked output requires good stock.");
             extra.good = good.toString();
             extra.processed = qty.toString();
             extra.remaining = planned.sub(cumulative).toString();
@@ -739,6 +751,7 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
                 randomUUID(),
                 true,
                 "PRODUCTION",
+                x.output,
               );
             await tx.$executeRaw`INSERT INTO production_outputs(production_order_id,good_quantity,rejected_quantity,wastage_quantity) VALUES(${p.id}::uuid,${good},${x.rejects}::numeric,${x.waste}::numeric)`;
           }
@@ -893,7 +906,7 @@ export function operations(db: PrismaClient) {
         "Access denied.",
         403,
       );
-      check(await operationsReady(db), "Install migration 0009 first.", 503);
+      check(await operationsReady(db), "Install migration 0010 first.", 503);
       const canPost = a.permissions.has(grant + ":create");
       if (req.method === "GET") {
         const events =
@@ -910,7 +923,7 @@ export function operations(db: PrismaClient) {
           a.permissions.has("Inventory:create") &&
           a.enabledModules.includes("inventory");
         const positions =
-          area === "quality" && inventoryAccess
+          ["production","sales","quality"].includes(area) && inventoryAccess
             ? await db.$queryRaw`SELECT p.item_id item,p.warehouse_id warehouse,p.lot_code lot,p.serial_code serial,p.expiry::text expiry,p.available::text available,i.name,i.item_code code,u.code unit,w.name location FROM inventory_positions p JOIN items i ON i.id=p.item_id JOIN units u ON u.id=i.unit_id JOIN warehouses w ON w.id=p.warehouse_id WHERE p.company_id=${companyId}::uuid AND i.is_active AND p.available>0 ORDER BY i.name,w.name,p.lot_code,p.serial_code`
             : [];
         const warehouses =
@@ -925,7 +938,7 @@ export function operations(db: PrismaClient) {
         const orders =
           area === "sales"
             ? await db.$queryRaw`SELECT o.id,o.order_number AS "orderNumber",jsonb_build_object('name',c.name) customer,
-          jsonb_agg(jsonb_build_object('id',l.id,'name',i.name,'remaining',r.remaining::text,'unit',u.code) ORDER BY l.id) lines
+          jsonb_agg(jsonb_build_object('id',l.id,'item',i.id,'name',i.name,'remaining',r.remaining::text,'unit',u.code) ORDER BY l.id) lines
           FROM sales_dispatch_remaining r JOIN sales_orders o ON o.id=r.order_id JOIN customers c ON c.id=o.customer_id
           JOIN sales_order_lines l ON l.id=r.line_id JOIN items i ON i.id=l.item_id JOIN units u ON u.id=i.unit_id
           WHERE r.company_id=${companyId}::uuid AND r.remaining>0 GROUP BY o.id,c.name ORDER BY o.order_number`

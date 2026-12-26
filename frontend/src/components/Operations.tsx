@@ -46,7 +46,7 @@ type Data = {
   orders: {
     id: string;
     orderNumber: string;
-    lines: { id: string; name: string; remaining: string; unit: string }[];
+    lines: { id: string; item:string; name: string; remaining: string; unit: string }[];
     customer: { name: string };
   }[];
   warehouses: { id: string; name: string }[];
@@ -173,7 +173,7 @@ function summary(e: Entry, d: Data) {
         " " +
         (k === "warehouse"
           ? d.warehouses.find((w) => w.id === v)?.name || v
-          : v)
+          : typeof v === "object" ? JSON.stringify(v) : v)
       );
     })
     .join(" · ");
@@ -229,6 +229,18 @@ export function Operations({ area, title }: { area: string; title: string }) {
         expiry: p.expiry,
       });
     }
+    const picks:Record<string,unknown> = {};
+    for (const [key,value] of form.entries()) {
+      if (!key.startsWith("pick.") || !value) continue;
+      const line = key.slice(5);
+      if(action==="Dispatch" && !Number(form.get(line))) continue;
+      const pos = data?.positions.find(p => positionKey(p) === value);
+      if(!pos || pos.warehouse!==body.warehouse) return setError("Choose stock from the selected warehouse.");
+      picks[line]={lot:pos.lot,serial:pos.serial,expiry:pos.expiry};
+    }
+    if(Object.keys(picks).length) body.picks=picks;
+    if(action==="Finish" && (form.get("lot") || form.get("serial") || form.get("expiry")))
+      body.output={lot:form.get("lot"),serial:form.get("serial"),expiry:form.get("expiry")||null};
     if (action === "Dispatch")
       body.lines = data?.orders
         .find((o) => o.id === body.order)
@@ -300,6 +312,9 @@ export function Operations({ area, title }: { area: string; title: string }) {
   const left = (e: Entry) =>
     new Decimal(e.details.quantity).sub(processed.get(e.id) ?? 0);
   const plan = d.events.find((e) => e.action === "Plan" && e.id === selected);
+  const pickLines = action==="Dispatch" ? d.orders.find(o=>o.id===selected)?.lines :
+    plan && (action==="Issue" || (action==="Finish" && !children.get(plan.id)?.includes("Issue"))) ?
+    (plan.details.materials as unknown as {item:string}[]).map(m=>({id:m.item,item:m.item,name:d.items.find(i=>i.id===m.item)?.name})) : [];
   const jobs = d.events.filter(e => e.action === "JobCard" && !children.get(e.details.parent)?.includes("Cancel"))
     .sort((a,b) => a.details.due.localeCompare(b.details.due) || a.details.source.localeCompare(b.details.source) ||
       Number(a.details.sequence) - Number(b.details.sequence));
@@ -731,6 +746,18 @@ export function Operations({ area, title }: { area: string; title: string }) {
                         helperText={"Remaining " + l.remaining}
                       />
                     ))}
+                {pickLines?.map(l=>{
+                  const options=d.positions.filter(p=>p.item===l.item && (p.lot||p.serial));
+                  return options.length ? <TextField select key={"pick"+l.id} name={"pick."+l.id} defaultValue="" label={"Tracking · "+l.name}>
+                    <MenuItem value="">Untracked</MenuItem>
+                    {options.map(p=><MenuItem key={positionKey(p)} value={positionKey(p)}>{[p.location,p.lot,p.serial,p.expiry,p.available+" "+p.unit].filter(Boolean).join(" · ")}</MenuItem>)}
+                  </TextField> : null;
+                })}
+                {action==="Finish" && <Stack spacing={1}>
+                  <TextField name="lot" label="Output lot (optional)"/>
+                  <TextField name="serial" label="Output serial (optional)"/>
+                  <TextField name="expiry" label="Output expiry" type="date" InputLabelProps={{shrink:true}}/>
+                </Stack>}
                 {action === "Finish" && plan && (
                   <Typography>
                     Remaining before posting: {left(plan).toString()}

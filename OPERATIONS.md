@@ -1,6 +1,6 @@
 ﻿# Operations rollout
 
-This version requires migrations through 0009_quality. Migration 0007 adds company-scoped event records and role grants. Run the backend and frontend from the same revision. The session exposes operationsReady and hides the screens while the migration is missing. Refresh the session after deployment.
+This version requires migrations through 0010_serial_returns. Migration 0007 adds company-scoped event records and role grants. Run the backend and frontend from the same revision. The session exposes operationsReady and hides the screens while the migration is missing. Refresh the session after deployment.
 
 ## What operators can do
 
@@ -43,6 +43,12 @@ In Production Orders & BOM, create a plan as usual. Material requirements groups
 
 Capacity uses scheduled minutes per calendar day. Actual minutes are recorded separately. The operator field is a label and the activity history identifies the signed-in user. Production create access is required to schedule and complete work. Deploy matching builds together since older servers do not enforce job completion.
 
+## Phase 17 - Traceability
+
+Pick one stock position per component or shipment line from the issuing warehouse. Leave the selection blank to use untracked stock. For backflush, pick components on Finish. Enter an optional output lot, serial and expiry on Finish. A serial represents one piece. Split shipments or backflush completions to consume multiple positions. A full return restores the shipment's tracking codes.
+
+In Inventory ledger, Lots or Serials, scan with a keyboard scanner or enter an exact code. Forward tracing follows production batches to outputs and sales. Reverse tracing follows batches back to inputs. All matching items are included when codes overlap. Results show potential batch relationships, including all partial completions. Tracing stops at untracked stock. MRP still forecasts using untracked stock only.
+
 ## Permissions
 
 Migration 0007 assigns view, create and export for Production, SalesFulfillment, Quality, Maintenance and Journals to existing built-in Company Admin and Super Admin roles, plus Production approve. Review those grants before rollout. New tenants need corresponding grants provisioned. Check SMARTBIZ_MODULE_ENTITLEMENTS if configured.
@@ -71,7 +77,7 @@ npm.cmd run test:documents
 
 ## Remaining release work
 
-- Production still needs tracked inventory and labor and overhead allocation.
+- Production still needs labor and overhead allocation.
 - Sales needs quote conversion, partial shipment returns, credit notes and statutory invoice handling. Review applicable tax treatment before using billing data externally.
 - Quality holds are initiated manually. Maintenance needs recurring service generation.
 - Finance needs automated subledger reconciliation, period controls, GST reconciliation, consolidated financial statements and reviewed reversal workflows. A manual trial balance is insufficient for statutory accounts.

@@ -56,6 +56,10 @@ export async function stock(
   check(!tracked||ready,"Tracking is unavailable until Inventory is installed.",409);
   check(!t.expiry||t.lot,"An expiry date requires a lot number.");
   check(!t.serial||delta.abs().eq(1),"Post one piece per serial number.");
+  if(t.serial && delta.gt(0) && ["PRODUCTION_OUTPUT","SALES_RETURN"].includes(kind)){
+    const present=await tx.$queryRaw<unknown[]>`SELECT 1 FROM inventory_positions WHERE company_id=${c}::uuid AND item_id=${item}::uuid AND serial_code=${t.serial} AND on_hand>0`;
+    check(!present.length,"Serial already in stock.",409);
+  }
   if(t.lot){
     const [previous]=await tx.$queryRaw<{expiry:string|null}[]>`SELECT expiry::text expiry FROM inventory_transactions
       WHERE company_id=${c}::uuid AND item_id=${item}::uuid AND lot_code=${t.lot} LIMIT 1`;
@@ -64,13 +68,14 @@ export async function stock(
   if(delta.lt(0)){
     if(ready){
       const bucket=await position(tx,c,item,warehouse,t);
+      check(bucket.expiry===t.expiry,"Select the current expiry for this lot.",409);
       check((unreserved?bucket.free:bucket.qty).add(delta).gte(0),"Insufficient available warehouse stock.",409);
     }else if(unreserved){
       const sum=await tx.projectCost.aggregate({where:{companyId:c,itemId:item,warehouseId:warehouse},_sum:{reserved:true}});
       check(balance.add(delta).gte(sum._sum.reserved??0),"Insufficient available warehouse stock.",409);
     }
   }
-  if(t.expiry&&["MATERIAL_RECEIPT","MATERIAL_ISSUE","PURCHASE_RECEIPT"].includes(kind))
+  if(t.expiry&&["MATERIAL_RECEIPT","MATERIAL_ISSUE","PURCHASE_RECEIPT","PRODUCTION_ISSUE","PRODUCTION_OUTPUT","SALES_DISPATCH"].includes(kind))
     check(t.expiry>=await businessDate(tx,c),"Expired stock cannot be received or issued.");
   await tx.$executeRaw`UPDATE stock_balances SET quantity=quantity+${delta},updated_at=now()
     WHERE company_id=${c}::uuid AND item_id=${item}::uuid AND warehouse_id=${warehouse}::uuid`;

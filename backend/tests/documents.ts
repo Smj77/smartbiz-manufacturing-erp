@@ -791,6 +791,20 @@ async function test() {
     assert.equal(Number(operationsTotals.rows.find((r:any)=>r.action==="Invoice").outstanding),226);
     await page.goto(url+"/reports/operations");
     await page.getByText("Outstanding 226.00 INR").waitFor({timeout:5000});
+    const raw={lot:"RAW-17",expiry:"2099-01-01"},finished={lot:"OUT-17",serial:"UNIT-17"};
+    await move("receipt",{...loc,tracking:raw,quantity:"1",cost:"12.50"});
+    const trackedPlan=await op("production","Plan",{product:item.id,start:today,end:today,quantity:"1",routing:"Pack",materials:[{item:part.id,quantity:"1"}]});
+    await op("production","Release",{parent:trackedPlan});
+    const finish={parent:trackedPlan,warehouse:wh,rejects:"0",waste:"0",output:finished};
+    await op("production","Finish",{...finish,picks:{[part.id]:{lot:raw.lot}}},409);
+    await op("production","Finish",{...finish,picks:{[part.id]:raw}});
+    const tracedSale=await (await req("sales","POST",{orderDate:today,status:"ORDERED",newCustomerName:"Trace buyer",lines},201)).json();
+    const tracedLine=await db.salesOrderLine.findFirstOrThrow({where:{salesOrderId:tracedSale.id}});
+    const sentUnit=await op("sales","Dispatch",{order:tracedSale.id,warehouse:wh,lines:[{line:tracedLine.id,quantity:"1"}],picks:{[tracedLine.id]:finished}});
+    await op("sales","Return",{parent:sentUnit,description:"Unit returned"});
+    const [returnedUnit]=await db.$queryRaw<{qty:string}[]>`SELECT available::text qty FROM inventory_positions WHERE company_id=${companyId}::uuid AND serial_code='UNIT-17'`;
+    assert.equal(Number(returnedUnit.qty),1);
+    console.log("Lot consumption, serialized output, shipment and return passed");
     console.log("Operations workflow, stock, balances, access and browser checks passed");
     await page.screenshot({ path: join(tmpdir(), "smartbiz-order-test.png") });
   } finally {

@@ -152,6 +152,10 @@ export function moduleRoutes(db:PrismaClient){
       if(item.version!==version)return "Configuration changed. Refresh before retrying.";
       if(enabled&&item.blockedBy.length)return "Enable required modules first.";
       if(!enabled&&item.requiredBy.length)return "Disable dependent modules first.";
+      if(!enabled&&["quality","inventory"].includes(key)){
+        const [installed]=await tx.$queryRaw<{ok:boolean}[]>`SELECT to_regclass('public.quality_holds') IS NOT NULL ok`;
+        if(installed.ok&&(await tx.$queryRaw<unknown[]>`SELECT 1 FROM quality_holds WHERE company_id=${companyId}::uuid LIMIT 1`).length)return "Resolve open quarantine holds first.";
+      }
       if(item.configured===enabled)return;
       const value={enabled,version:version+1},scope={companyId,category,key};
       await tx.applicationSetting.upsert({where:{companyId_category_key:scope},create:{...scope,value},update:{value,updatedAt:new Date()}});

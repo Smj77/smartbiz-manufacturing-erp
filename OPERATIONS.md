@@ -1,6 +1,6 @@
 ﻿# Operations rollout
 
-This version requires migrations through 0008_partial_fulfillment. Migration 0007 adds company-scoped event records and role grants. Run the backend and frontend from the same revision. The session exposes operationsReady and hides the screens while the migration is missing. Refresh the session after deployment.
+This version requires migrations through 0009_quality. Migration 0007 adds company-scoped event records and role grants. Run the backend and frontend from the same revision. The session exposes operationsReady and hides the screens while the migration is missing. Refresh the session after deployment.
 
 ## What operators can do
 
@@ -22,6 +22,16 @@ Use a distinct reference per action within each module. Retry the same request w
 - In Dispatch, select a confirmed order. Each line defaults to its remaining quantity. Enter zero to skip a line. Use a new dispatch reference for each shipment. Each has its own delivery challan, stock movements and billing record. Tax and line totals are calculated from cumulative quantities to preserve order totals across shipments.
 - Each unbilled shipment can be returned once in full. Returned quantities do not reopen demand. Use a new sales order for replacements. Pre-upgrade dispatches count as complete, and their returns retain the original order reference.
 - Deploy migration 0008 and matching builds together while writes are paused. It replaces the one-dispatch index with a history index and balance view. After split shipments exist, preserve their history and use a forward fix instead of restoring the old unique index or running the old writer.
+
+## Phase 15 - Quality holds
+
+1. Choose Quarantine to record a stock inspection and hold a specific available quantity. Select a warehouse position, including lot, expiry and serial when present. The reference serves as the inspection number and identifies a failed inspection as a nonconformance. Inspect remains available for record-only checks.
+2. Inventory includes the quantity in held stock. The physical on-hand balance does not change. Existing reservations cannot be quarantined. The open queue shows pending approvals and failed checks.
+3. For failed material, record the root cause, corrective action and prevention plan in Correct. Another user with Quality approval verifies the correction. Release requires verification and a reviewer independent of both the inspector and the person who entered the correction.
+4. Use Disposition to release the whole hold or scrap failed or expired goods. A passing inspection still requires independent release. Expired stock cannot be released. Scrap deducts inventory through a stock adjustment linked to the quarantine reference. Disposition cannot be undone in this screen.
+5. Clear open holds before disabling Quality or Inventory. Do not roll back to a writer that ignores quality holds.
+
+Migration 0009 grants Quality approve to existing built-in Company Admin and Super Admin roles. Quarantine and Disposition require Quality view and create plus Inventory view and create. Verify and Disposition also require Quality approve. Use two distinct users for the review workflow.
 
 ## Permissions
 
@@ -53,6 +63,6 @@ npm.cmd run test:documents
 
 - Production needs reusable routing steps, tracked inventory and labor and overhead allocation.
 - Sales needs quote conversion, partial shipment returns, credit notes and statutory invoice handling. Review applicable tax treatment before using billing data externally.
-- Quality needs stock holds and disposition. Maintenance needs recurring service generation.
+- Quality holds are initiated manually. Maintenance needs recurring service generation.
 - Finance needs automated subledger reconciliation, period controls, GST reconciliation, consolidated financial statements and reviewed reversal workflows. A manual trial balance is insufficient for statutory accounts.
 - Reporting needs server-side pagination and load testing. Complete deployment-specific security review, backup scheduling, recovery objectives, staging acceptance and live rollout separately.

@@ -63,7 +63,7 @@ From backend, run `node --import tsx tests/navigation.ts` for registry checks. A
 
 ## Company module configuration
 
-Open Settings and Administration > Module Configuration as a built-in Company Admin or Super Admin with Settings:view. Changes also require Settings:edit. Procurement, Sales, Projects and the Inventory, Production and Finance dashboards start enabled where entitled. Quality and Maintenance are optional modules with operating screens after migration 0008. See [Operations](OPERATIONS.md) for permissions and rollout. Authentication, Settings, Dashboard, Master Data and the report catalog are protected. Reports require access to their source.
+Open Settings and Administration > Module Configuration as a built-in Company Admin or Super Admin with Settings:view. Changes also require Settings:edit. Procurement, Sales, Projects and the Inventory, Production and Finance dashboards start enabled where entitled. Quality and Maintenance are optional modules with operating screens after migration 0009. See [Operations](OPERATIONS.md) for permissions and rollout. Authentication, Settings, Dashboard, Master Data and the report catalog are protected. Reports require access to their source.
 
 The server reads SMARTBIZ_MODULE_ENTITLEMENTS as an optional JSON object. Keys are company UUIDs or a wildcard default. Values are arrays containing permitted optional module keys. For example, {"*":["sales","procurement"],"00000000-0000-0000-0000-000000000001":["projects"]} permits only projects for the example company. A company entry replaces the default. Without the variable all implemented optional modules are entitled. An invalid policy or unmatched company without a default denies all optional modules. Set the variable only in the server deployment environment and restart the backend after changes. Company admins cannot edit entitlements.
 
@@ -108,7 +108,9 @@ The existing item category table and items.category_id are now mapped in Prisma.
 
 The test:projects suite applies the migration chain to a disposable database. test:documents exercises master APIs, browser forms and stock invariants in a separate disposable database.
 
-## Operations release (0007_operations and 0008_partial_fulfillment)
+## Operations release through 0009_quality
+
+See the [approved roadmap](ROADMAP.md) and the [quality hold procedure](OPERATIONS.md#phase-15---quality-holds).
 
 [Operations](OPERATIONS.md) covers batch production, sales fulfillment, inspections, service jobs, manual journals, reports and release checks.
 

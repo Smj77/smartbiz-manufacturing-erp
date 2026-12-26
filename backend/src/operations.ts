@@ -8,7 +8,13 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { check, Problem } from "./projects/business";
 import { Auth, quantity, D } from "./projects/ledger";
-import { stock } from "./stockLedger";
+import {
+  stock,
+  tracking,
+  lockPosition,
+  position,
+  businessDate,
+} from "./stockLedger";
 
 const areas = {
   production: ["Production", "Plan", "Release", "Issue", "Finish", "Cancel"],
@@ -20,7 +26,14 @@ const areas = {
     "Collect",
     "Return",
   ],
-  quality: ["Quality", "Inspect", "Correct", "Verify"],
+  quality: [
+    "Quality",
+    "Quarantine",
+    "Disposition",
+    "Inspect",
+    "Correct",
+    "Verify",
+  ],
   maintenance: [
     "Maintenance",
     "Register",
@@ -113,7 +126,30 @@ const command = z.discriminatedUnion("action", [
     result: z.enum(["Pass", "Fail"]),
     description: note,
   }),
-  linked.extend({ action: z.literal("Correct"), description: note }),
+
+  base.extend({
+    action: z.literal("Quarantine"),
+    item: id,
+    warehouse: id,
+    held: quantity,
+    lot: tracking.shape.lot,
+    serial: tracking.shape.serial,
+    expiry: tracking.shape.expiry,
+    stage: z.enum(["Incoming", "In process", "Final"]),
+    result: z.enum(["Pass", "Fail"]),
+    description: note,
+  }),
+  linked.extend({
+    action: z.literal("Disposition"),
+    decision: z.enum(["Release", "Scrap"]),
+    description: note,
+  }),
+  linked.extend({
+    action: z.literal("Correct"),
+    description: note,
+    rootCause: note.optional(),
+    prevention: note.optional(),
+  }),
   linked.extend({ action: z.literal("Verify"), description: note }),
   base.extend({
     action: z.literal("Register"),
@@ -170,7 +206,7 @@ export async function operationsReady(db: Tx) {
   return (
     await db.$queryRaw<
       { ok: boolean }[]
-    >`SELECT to_regclass('public.sales_dispatch_remaining') IS NOT NULL ok`
+    >`SELECT to_regclass('public.quality_holds') IS NOT NULL ok`
   )[0].ok;
 }
 async function post(tx: Tx, a: Auth, area: Area, x: Command) {
@@ -224,6 +260,22 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
       await tx.$executeRaw`INSERT INTO bom_lines(bom_id,material_item_id,quantity) VALUES(${bom.id}::uuid,${m.item}::uuid,${m.quantity}::numeric)`;
       await tx.$executeRaw`INSERT INTO production_materials(production_order_id,material_item_id,planned_quantity) VALUES(${x.request}::uuid,${m.item}::uuid,${m.quantity}::numeric)`;
     }
+  }
+  if (x.action === "Quarantine") {
+    await warehouse(x.warehouse);
+    const i = await item(x.item);
+    await lockPosition(tx, c, x.item, x.warehouse);
+    const bucket = await position(tx, c, x.item, x.warehouse, x);
+    check(
+      bucket.expiry === x.expiry && bucket.free.gte(x.held),
+      "Insufficient free stock in this location or lot.",
+      409,
+    );
+    check(
+      !x.serial || new D(x.held).eq(1),
+      "Hold one serialized item at a time.",
+    );
+    extra.itemName = i.name;
   }
   if (x.action === "Inspect") extra.itemName = (await item(x.item)).name;
   if (x.action === "Journal" || x.action === "Expense") {
@@ -386,8 +438,63 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
       case "Service":
         valid("Schedule", "Breakdown");
         break;
+      case "Disposition": {
+        valid("Quarantine");
+        check(
+          a.permissions.has("Quality:approve") && a.userId !== p.actor,
+          "An independent quality approver is required.",
+          403,
+        );
+        const q = p.details;
+        await warehouse(q.warehouse);
+        await lockPosition(tx, c, q.item, q.warehouse);
+        if (x.decision === "Release") {
+          check(
+            !q.expiry || q.expiry >= (await businessDate(tx, c)),
+            "Expired stock cannot be released.",
+            409,
+          );
+          if (q.result === "Fail") {
+            const correction = children.find((r) => r.action === "Correct");
+            check(
+              correction && correction.actor !== a.userId,
+              "Independent release requires corrective action.",
+              409,
+            );
+            const verified = await tx.$queryRaw<
+              unknown[]
+            >`SELECT 1 FROM operating_events WHERE company_id=${c}::uuid AND area='quality' AND action='Verify' AND details->>'parent'=${correction.id}`;
+            check(
+              verified.length,
+              "Verify corrective action before release.",
+              409,
+            );
+          }
+        } else {
+          check(
+            q.result === "Fail" ||
+              (q.expiry && q.expiry < (await businessDate(tx, c))),
+            "Only failed or expired stock can be scrapped.",
+            409,
+          );
+        }
+        extra.itemName = q.itemName;
+        extra.held = q.held;
+        break;
+      }
       case "Correct":
-        valid("Inspect");
+        valid("Inspect", "Quarantine");
+        if (p.action === "Quarantine") {
+          check(
+            !children.some((r) => r.action === "Disposition"),
+            "Hold already closed.",
+            409,
+          );
+          check(
+            x.rootCause && x.prevention,
+            "Enter the root cause and preventive action.",
+          );
+        }
         check(
           p.details.result === "Fail",
           "Only failed inspections need correction.",
@@ -395,6 +502,11 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
         break;
       case "Verify":
         valid("Correct");
+        check(
+          a.permissions.has("Quality:approve"),
+          "Quality approval required.",
+          403,
+        );
         check(
           p.actor !== a.userId,
           "Another user must verify the correction.",
@@ -589,6 +701,30 @@ async function post(tx: Tx, a: Auth, area: Area, x: Command) {
     }
   }
   await tx.$executeRaw`INSERT INTO operating_events(id,request_hash,company_id,area,action,reference,details,actor) VALUES(${x.request}::uuid,${sha256(JSON.stringify(x))},${c}::uuid,${area},${x.action},${x.reference},${JSON.stringify({ ...x, ...extra })}::jsonb,${a.userId}::uuid)`;
+  // Closing the hold makes exactly this quantity free in the view. Scrap it in the same transaction.
+  if (x.action === "Disposition" && x.decision === "Scrap") {
+    const [hold] = await tx.$queryRaw<
+      EventRow[]
+    >`SELECT details FROM operating_events WHERE id=${x.parent}::uuid AND company_id=${c}::uuid`;
+    const q = hold.details;
+    const material = await tx.item.findFirstOrThrow({
+      where: { companyId: c, id: q.item },
+    });
+    await stock(
+      tx,
+      a,
+      x.parent,
+      q.item,
+      q.warehouse,
+      new D(q.held).neg(),
+      material.standardCost,
+      "STOCK_ADJUSTMENT",
+      randomUUID(),
+      true,
+      "QUALITY",
+      { lot: q.lot, serial: q.serial, expiry: q.expiry || null },
+    );
+  }
 }
 
 export function operations(db: PrismaClient) {
@@ -676,6 +812,7 @@ export function operations(db: PrismaClient) {
           WHEN action='Plan' THEN NOT EXISTS(SELECT FROM source r WHERE r.details->>'parent'=s.id::text AND (r.action='Cancel' OR (r.action='Finish' AND coalesce((r.details->>'remaining')::numeric,0)=0)))
           WHEN action='Dispatch' THEN NOT EXISTS(SELECT FROM source r WHERE r.details->>'parent'=s.id::text AND r.action IN ('Return','Invoice'))
           WHEN action='Invoice' THEN (details->>'amount')::numeric>paid
+          WHEN action='Quarantine' THEN NOT EXISTS(SELECT FROM source r WHERE r.details->>'parent'=s.id::text AND r.action='Disposition')
           WHEN action='Inspect' THEN details->>'result'='Fail' AND NOT EXISTS(SELECT FROM source r JOIN source v ON v.details->>'parent'=r.id::text AND v.action='Verify' WHERE r.details->>'parent'=s.id::text AND r.action='Correct')
           WHEN action IN ('Schedule','Breakdown') THEN NOT EXISTS(SELECT FROM source r WHERE r.details->>'parent'=s.id::text AND r.action='Service')
         END)::int AS open,
@@ -703,7 +840,7 @@ export function operations(db: PrismaClient) {
         "Access denied.",
         403,
       );
-      check(await operationsReady(db), "Install migration 0008 first.", 503);
+      check(await operationsReady(db), "Install migration 0009 first.", 503);
       const canPost = a.permissions.has(grant + ":create");
       if (req.method === "GET") {
         const events =
@@ -715,8 +852,16 @@ export function operations(db: PrismaClient) {
               orderBy: { name: "asc" },
             })
           : [];
+        const inventoryAccess =
+          a.permissions.has("Inventory:view") &&
+          a.permissions.has("Inventory:create") &&
+          a.enabledModules.includes("inventory");
+        const positions =
+          area === "quality" && inventoryAccess
+            ? await db.$queryRaw`SELECT p.item_id item,p.warehouse_id warehouse,p.lot_code lot,p.serial_code serial,p.expiry::text expiry,p.available::text available,i.name,i.item_code code,u.code unit,w.name location FROM inventory_positions p JOIN items i ON i.id=p.item_id JOIN units u ON u.id=i.unit_id JOIN warehouses w ON w.id=p.warehouse_id WHERE p.company_id=${companyId}::uuid AND i.is_active AND p.available>0 ORDER BY i.name,w.name,p.lot_code,p.serial_code`
+            : [];
         const warehouses =
-          ["production", "sales", "maintenance"].includes(area) &&
+          ["production", "sales", "maintenance", "quality"].includes(area) &&
           a.permissions.has("Inventory:view") &&
           a.enabledModules.includes("inventory")
             ? await db.warehouse.findMany({
@@ -754,7 +899,16 @@ export function operations(db: PrismaClient) {
           orders,
           canDownload: a.permissions.has("Documents:download"),
           canExport: a.permissions.has(grant + ":export"),
-          actions: canPost ? actions : [],
+          positions,
+          actions: canPost
+            ? actions.filter(
+                (action) =>
+                  (!["Verify", "Disposition"].includes(action) ||
+                    a.permissions.has("Quality:approve")) &&
+                  (!["Quarantine", "Disposition"].includes(action) ||
+                    inventoryAccess),
+              )
+            : [],
           balances,
           receivables,
           currency: company.currencyCode,

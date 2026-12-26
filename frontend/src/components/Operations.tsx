@@ -26,6 +26,18 @@ type Entry = {
   details: Record<string, string>;
 };
 type Data = {
+  positions: {
+    item: string;
+    warehouse: string;
+    lot: string;
+    serial: string;
+    expiry: string | null;
+    available: string;
+    code: string;
+    name: string;
+    unit: string;
+    location: string;
+  }[];
   canDownload: boolean;
   canExport: boolean;
   events: Entry[];
@@ -60,7 +72,9 @@ const fields: Record<string, string> = {
   Return: "parent description",
   Collect: "parent amount",
   Inspect: "stage item batch result description",
-  Correct: "parent description",
+  Quarantine: "position held stage result description",
+  Disposition: "parent decision description",
+  Correct: "parent rootCause description prevention",
   Verify: "parent description",
   Register: "equipment location",
   Schedule: "parent due description",
@@ -78,7 +92,8 @@ const sources: Record<string, string[]> = {
   Invoice: ["Dispatch"],
   Return: ["Dispatch"],
   Collect: ["Invoice"],
-  Correct: ["Inspect"],
+  Disposition: ["Quarantine"],
+  Correct: ["Inspect", "Quarantine"],
   Verify: ["Correct"],
   Schedule: ["Register"],
   Breakdown: ["Register"],
@@ -86,6 +101,10 @@ const sources: Record<string, string[]> = {
   Service: ["Schedule", "Breakdown"],
 };
 const labels: Record<string, string> = {
+  position: "Available stock",
+  held: "Quantity on hold",
+  rootCause: "Root cause",
+  prevention: "Preventive action",
   parent: "Source record",
   reference: "Unique reference",
   routing: "Operations in sequence",
@@ -101,6 +120,9 @@ const labels: Record<string, string> = {
   batch: "Batch or order reference",
 };
 const label = (k: string) => labels[k] || k[0].toUpperCase() + k.slice(1);
+function positionKey(p: Data["positions"][number]) {
+  return JSON.stringify([p.item, p.warehouse, p.lot, p.serial, p.expiry]);
+}
 function summary(e: Entry, d: Data) {
   return Object.entries(e.details)
     .filter(
@@ -178,6 +200,18 @@ export function Operations({ area, title }: { area: string; title: string }) {
       reference: form.get("reference"),
     };
     for (const k of fields[action].split(" ")) body[k] = form.get(k);
+    if (action === "Quarantine") {
+      const p = data?.positions.find((row) => positionKey(row) === body.position);
+      if (!p) return setError("Select an available stock position.");
+      delete body.position;
+      Object.assign(body, {
+        item: p.item,
+        warehouse: p.warehouse,
+        lot: p.lot,
+        serial: p.serial,
+        expiry: p.expiry,
+      });
+    }
     if (action === "Dispatch")
       body.lines = data?.orders
         .find((o) => o.id === body.order)
@@ -250,6 +284,24 @@ export function Operations({ area, title }: { area: string; title: string }) {
     new Decimal(e.details.quantity).sub(processed.get(e.id) ?? 0);
   const plan = d.events.find((e) => e.action === "Plan" && e.id === selected);
   const choices: Record<string, string[][]> = {
+    position: d.positions.map((p) => [
+      positionKey(p),
+      [
+        p.code,
+        p.name,
+        p.location,
+        p.lot,
+        p.serial,
+        p.expiry,
+        p.available + " " + p.unit,
+      ]
+        .filter(Boolean)
+        .join(" / "),
+    ]),
+    decision: [
+      ["Release", "Release to available stock"],
+      ["Scrap", "Scrap and deduct stock"],
+    ],
     debitClass: classes,
     creditClass: classes,
     item: items,
@@ -281,6 +333,12 @@ export function Operations({ area, title }: { area: string; title: string }) {
             (r) => r.reference === e.reference && new Decimal(r.balance).gt(0),
           );
         if (e.action === "Dispatch") return !done.length;
+        if (
+          e.action === "Quarantine" &&
+          (done.includes("Disposition") ||
+            (action === "Correct" && e.details.result !== "Fail"))
+        )
+          return false;
         if (e.action === "Inspect" && e.details.result !== "Fail") return false;
         if (action === "Spare") return !done.includes("Service");
         return ["Register", "Invoice"].includes(e.action) || !done.length;
@@ -380,6 +438,45 @@ export function Operations({ area, title }: { area: string; title: string }) {
           </Button>
         ))}
       </Stack>
+      {area === "quality" && (
+        <Card sx={{ p: 2 }}>
+          <Typography variant="h6">Open quarantine</Typography>
+          <Typography color="text.secondary" variant="body2">
+            Quarantine blocks stock. Inspect records a check without holding
+            inventory.
+          </Typography>
+          {d.events
+            .filter(
+              (e) =>
+                e.action === "Quarantine" &&
+                !children.get(e.id)?.includes("Disposition"),
+            )
+            .map((e) => {
+              const fix = d.events.find(
+                (f) => f.action === "Correct" && f.details.parent === e.id,
+              );
+              const state =
+                e.details.result === "Pass"
+                  ? "Awaiting release"
+                  : !fix
+                    ? "Nonconformance open"
+                    : children.get(fix.id)?.includes("Verify")
+                      ? "Correction verified"
+                      : "Awaiting verification";
+              return (
+                <Box key={e.id} mt={1}>
+                  <Chip
+                    size="small"
+                    color={e.details.result === "Pass" ? "info" : "warning"}
+                    label={state}
+                  />{" "}
+                  <strong>{e.reference}</strong>
+                  <Typography variant="body2">{summary(e, d)}</Typography>
+                </Box>
+              );
+            })}
+        </Card>
+      )}
       {area === "sales" && d.receivables.length > 0 && (
         <Card sx={{ p: 2 }}>
           <Typography variant="h6">Invoice register · {d.currency}</Typography>
@@ -537,6 +634,13 @@ export function Operations({ area, title }: { area: string; title: string }) {
                           ? "Manual issue sets aside the full material requirement."
                           : "Returns reverse only the selected unbilled shipment."}{" "}
                     Uses untracked stock.
+                  </Alert>
+                )}
+                {action === "Disposition" && (
+                  <Alert severity="warning">
+                    Release restores availability. Scrap permanently deducts the
+                    full held quantity. A different user must approve the
+                    inspection.
                   </Alert>
                 )}
                 {field("reference")}
